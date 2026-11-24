@@ -56,6 +56,7 @@
     "assets/scripts/systems/AugmentManager.ts",
     "assets/scripts/systems/Economy.ts",
     "assets/scripts/systems/EffectSystem.ts",
+    "assets/scripts/systems/HeroAugPool.ts",
     "assets/scripts/systems/InputManager.ts",
     "assets/scripts/systems/ParticleManager.ts",
     "assets/scripts/systems/SaveSystem.ts",

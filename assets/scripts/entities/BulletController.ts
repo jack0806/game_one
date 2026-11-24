@@ -579,6 +579,15 @@ export class BulletPool {
             } else if (b.life > b.lifeTime || b.x < -30 || b.x > CANVAS_W + 30 || b.y < -30 || b.y > PLAYFIELD_BOTTOM + 30) {
                 this._release(b); continue;
             }
+            // 保命分身(海克斯32)：敌弹命中嘲讽假人——假人替玩家吃弹（优先于玩家判定）
+            const tauntClone = (game as any)?._lifeClone;
+            if (tauntClone?.alive && tauntClone._fly <= 0 &&
+                Vec.dist2(b.x, b.y, tauntClone.x, tauntClone.y) < (b.radius + tauntClone.radius) ** 2) {
+                tauntClone.takeDamage?.(b.damage, game);
+                game.particles?.impact?.(tauntClone.x, tauntClone.y, Math.atan2(-b.vy, -b.vx), 0.3, '#b18cff');
+                this._release(b);
+                continue;
+            }
             if (player.alive && !player.untargetable &&
                 Vec.dist2(b.x, b.y, player.x, player.y) < (b.radius + player.radius) ** 2) {
                 // v3「澜镜棱壳」：弹幕反弹窗口——子弹直接湮灭并回敬来源方向最近敌人

@@ -13,6 +13,7 @@ import { clamp } from '../core/MathUtils';
 import { UNIT_CATALOG, UnitCategory } from '../data/BossDB';
 import { CHARS } from '../data/CharacterDB';
 import { AUGMENT_DB, rarityForLevel } from '../data/AugmentDB';
+import { loadHeroPools, setHeroPool } from '../systems/HeroAugPool';
 import { statScaleFor, countScaleFor, goldStageMult, mapOf, chapterInMap, TOTAL_CHAPTERS } from '../data/LevelIndex';
 import { chapterTuning, setChapterTuning, clearChapterTuning, clearAllTuning,
     saveTuning, hasUnsavedTuning, TUNING_STEP, ChapterTuning } from '../data/DifficultyTuning';
@@ -45,6 +46,8 @@ export class TestRoomUI extends Component {
     onGrantAugment?:   (hexId: string) => void;
     /** 查询当前持有海克斯（面板高亮用）。 */
     onGetAugments?:    () => any[];
+    /** 英雄强化池被编辑（heroId 为刚改动的英雄）：宿主即时更新本局过滤。 */
+    onHeroPoolChanged?: (heroId: string) => void;
     onAdvanceBossPhase?: () => void;
     /** 轮换测试背景并返回新的1-based章节号。 */
     onCycleChapter?:   () => number;
@@ -96,6 +99,16 @@ export class TestRoomUI extends Component {
     private _augPage = 0;
     private _augPageLbl!: Label;
     private _augCards: { node: Node; g: Graphics; id: string; lvLbl: Label }[] = [];
+    // ── 英雄强化池配置浮层（2026-11-25）──
+    private _poolPanel!: Node;
+    private _poolDimNode!: Node;
+    private _poolDimG!: Graphics;
+    private _poolBoxG!: Graphics;
+    /** 正在编辑池的英雄 id。 */
+    private _poolHero = '';
+    private _poolTabs: { g: Graphics; id: string }[] = [];
+    private _poolCells: { g: Graphics; id: string }[] = [];
+    private _poolStateLbl!: Label;
     private _dbgPanel!: Node;
     private _dbgDimNode!: Node;
     private _dbgDimG!: Graphics;
@@ -114,6 +127,7 @@ export class TestRoomUI extends Component {
         this._buildToolbar();
         this._buildHeroPanel();
         this._buildAugPanel();
+        this._buildPoolPanel();
         this._buildDebugPanel();
         this.node.active = false;
     }
@@ -126,18 +140,21 @@ export class TestRoomUI extends Component {
         this._hideAugPanel();
         this._hideHeroPanel();
         this._hideDebugPanel();
+        this._hidePoolPanel();
     }
 
     fitToVisible(): void {
-        if (!this._heroDimNode || !this._augDimNode || !this._dbgDimNode) return;
+        if (!this._heroDimNode || !this._augDimNode || !this._dbgDimNode || !this._poolDimNode) return;
         const width = visibleDesignWidth();
         this._heroDimNode.getComponent(UITransform)!.setContentSize(width, 720);
         this._augDimNode.getComponent(UITransform)!.setContentSize(width, 720);
         this._dbgDimNode.getComponent(UITransform)!.setContentSize(width, 720);
+        this._poolDimNode.getComponent(UITransform)!.setContentSize(width, 720);
         this._drawToolbarBg();
         this._drawHeroChrome();
         this._drawAugChrome();
         this._drawDebugChrome();
+        this._drawPoolChrome();
     }
 
     /** 每次进入测试房间时复位工具条状态（无敌/数量/分类/数值调试不跨房保留）。 */
@@ -315,6 +332,13 @@ export class TestRoomUI extends Component {
         dbgBtn.on(Node.EventType.TOUCH_END, () => {
             this.onButtonSfx?.();
             this._showDebugPanel();
+        }, this);
+
+        // 英雄强化池入口（2026-11-25）：与「强化」「调试」并排——圈定各英雄可刷到的强化
+        const poolBtn = this._mkSmallBtn(this.node, '强化池', 432, 66, 76, 30, new Color(46, 128, 92, 245));
+        poolBtn.on(Node.EventType.TOUCH_END, () => {
+            this.onButtonSfx?.();
+            this._showPoolPanel();
         }, this);
 
         this._refreshCount();
@@ -770,6 +794,190 @@ export class TestRoomUI extends Component {
         styleLabel(this._augPageLbl);
         this._refreshAugPage();
         this._refreshAugCards();
+    }
+
+    // ── 英雄强化池配置浮层（2026-11-25）──────────────────────
+
+    private _drawPoolChrome() {
+        this._poolDimG.clear();
+        this._poolDimG.fillColor = new Color(0, 0, 0, 160);
+        const width = visibleDesignWidth();
+        this._poolDimG.fillRect(-width / 2, -360, width, 720);
+        const bg = this._poolBoxG;
+        bg.clear();
+        drawHexPanel(bg, -575, -340, 1150, 680, new Color(90, 200, 140, 255), 250);
+    }
+
+    /** 强化池浮层：英雄页签 + 全部海克斯勾选网格（未配置=默认全池）。 */
+    private _buildPoolPanel() {
+        const panel = this._poolPanel = new Node('PoolPanel'); panel.setParent(this.node);
+        registerKeyboardModalScope(panel);
+        panel.active = false;
+
+        const dim = new Node('Dim'); dim.setParent(panel);
+        dim.setPosition(new Vec3(0, 312, 0));
+        dim.addComponent(UITransform).setContentSize(visibleDesignWidth(), 720);
+        this._poolDimNode = dim;
+        this._poolDimG = dim.addComponent(Graphics);
+        dim.on(Node.EventType.TOUCH_END, () => this._hidePoolPanel(), this);
+
+        const box = new Node('Box'); box.setParent(panel);
+        box.setPosition(new Vec3(0, 312, 0));
+        box.addComponent(UITransform).setContentSize(1150, 680);
+        box.addComponent(BlockInputEvents);
+        this._poolBoxG = box.addComponent(Graphics);
+        this._drawPoolChrome();
+        attachEnableRedraw(dim, () => this._drawPoolChrome());
+        attachEnableRedraw(box, () => this._drawPoolChrome());
+
+        const tn = new Node('T'); tn.setParent(box);
+        tn.setPosition(new Vec3(0, 300, 0));
+        tn.addComponent(UITransform).setContentSize(500, 32);
+        const tl = tn.addComponent(Label);
+        tl.string = '— 英雄强化池 —';
+        tl.fontSize = 22; tl.color = new Color(160, 255, 200, 255);
+        styleLabel(tl);
+
+        const sub = new Node('Sub'); sub.setParent(box);
+        sub.setPosition(new Vec3(0, 274, 0));
+        sub.addComponent(UITransform).setContentSize(900, 20);
+        const sl = sub.addComponent(Label);
+        sl.string = '圈定各英雄可刷新到的强化（点击卡片进出白名单）· 未配置 = 默认全池 · 修改即时保存';
+        sl.fontSize = 14; sl.lineHeight = 18;
+        sl.color = UI_PALETTE.muted;
+        styleLabel(sl);
+
+        // 英雄页签行：8 个横排
+        CHARS.forEach((def, i) => {
+            const tab = new Node(`PoolTab_${def.id}`); tab.setParent(box);
+            tab.setPosition(new Vec3(-490 + i * 140, 236, 0));
+            tab.addComponent(UITransform).setContentSize(132, 36);
+            const g = tab.addComponent(Graphics);
+            const ln = new Node('L'); ln.setParent(tab);
+            ln.addComponent(UITransform).setContentSize(128, 32);
+            const lbl = ln.addComponent(Label);
+            lbl.string = def.name.split('·')[0];
+            lbl.fontSize = 15;
+            lbl.color = new Color(228, 246, 236, 255);
+            styleLabel(lbl);
+            tab.on(Node.EventType.TOUCH_END, () => {
+                this.onButtonSfx?.();
+                this._poolHero = def.id;
+                this._refreshPoolTabs();
+                this._refreshPoolCells();
+            }, this);
+            this._poolTabs.push({ g, id: def.id });
+        });
+
+        const stN = new Node('PoolState'); stN.setParent(box);
+        stN.setPosition(new Vec3(0, 198, 0));
+        stN.addComponent(UITransform).setContentSize(900, 24);
+        this._poolStateLbl = stN.addComponent(Label);
+        this._poolStateLbl.fontSize = 15;
+        this._poolStateLbl.color = new Color(255, 224, 130, 255);
+        styleLabel(this._poolStateLbl);
+
+        // 全部海克斯 8列×5行 勾选网格
+        AUGMENT_DB.forEach((def, i) => {
+            const col = i % 8, row = Math.floor(i / 8);
+            const cell = new Node(`PoolCell_${def.id}`); cell.setParent(box);
+            cell.setPosition(new Vec3(-490 + col * 140, 158 - row * 76, 0));
+            cell.addComponent(UITransform).setContentSize(132, 64);
+            const g = cell.addComponent(Graphics);
+            const nN = new Node('Nm'); nN.setParent(cell);
+            nN.setPosition(new Vec3(6, 0, 0));
+            nN.addComponent(UITransform).setContentSize(104, 56);
+            const nl = nN.addComponent(Label);
+            nl.string = def.name;
+            nl.fontSize = 14; nl.lineHeight = 17;
+            nl.overflow = Label.Overflow.SHRINK;
+            nl.color = new Color(228, 236, 244, 255);
+            styleLabel(nl);
+            cell.on(Node.EventType.TOUCH_END, () => {
+                this.onButtonSfx?.();
+                this._togglePoolCell(def.id);
+            }, this);
+            attachEnableRedraw(cell, () => this._refreshPoolCells());
+            this._poolCells.push({ g, id: def.id });
+        });
+
+        const reset = this._mkSmallBtn(box, '恢复默认', -200, -300, 132, 34, new Color(130, 96, 46, 245));
+        reset.on(Node.EventType.TOUCH_END, () => {
+            this.onButtonSfx?.();
+            setHeroPool(this._poolHero, []);
+            this.onHeroPoolChanged?.(this._poolHero);
+            this._refreshPoolCells();
+        }, this);
+        const close = this._mkSmallBtn(box, '关闭', 200, -300, 96, 34, UI_PALETTE.cyan);
+        close.on(Node.EventType.TOUCH_END, () => {
+            this.onButtonSfx?.();
+            this._hidePoolPanel();
+        }, this);
+    }
+
+    private _showPoolPanel() {
+        this._hideHeroPanel();
+        this._hideAugPanel();
+        this._hideDebugPanel();
+        this._poolHero = this.onGetHero?.() ?? CHARS[0]!.id;
+        this._poolPanel.active = true;
+        this._refreshPoolTabs();
+        this._refreshPoolCells();
+    }
+
+    private _hidePoolPanel() { this._poolPanel.active = false; }
+
+    private _refreshPoolTabs() {
+        for (const t of this._poolTabs) {
+            const sel = t.id === this._poolHero;
+            t.g.clear();
+            t.g.fillColor = sel ? new Color(46, 128, 92, 245) : new Color(22, 40, 34, 245);
+            t.g.fillRect(-66, -18, 132, 36);
+            t.g.strokeColor = sel ? new Color(120, 230, 170, 220) : new Color(66, 100, 86, 150);
+            t.g.lineWidth = sel ? 2 : 1;
+            t.g.rect(-66, -18, 132, 36);
+            t.g.stroke();
+        }
+    }
+
+    private _refreshPoolCells() {
+        const list = loadHeroPools()[this._poolHero] ?? [];
+        const configured = list.length > 0;
+        const poolSet = new Set<string>(configured ? list : AUGMENT_DB.map(a => a.id));
+        for (const c of this._poolCells) {
+            const on = poolSet.has(c.id);
+            c.g.clear();
+            c.g.fillColor = on ? new Color(24, 56, 46, 245) : new Color(15, 21, 25, 245);
+            c.g.fillRect(-66, -32, 132, 64);
+            c.g.strokeColor = on ? new Color(110, 225, 160, 210) : new Color(72, 92, 102, 110);
+            c.g.lineWidth = on ? 2 : 1;
+            c.g.rect(-66, -32, 132, 64);
+            c.g.stroke();
+            if (on) {
+                // 左上角绿点：白名单内
+                c.g.fillColor = new Color(120, 230, 170, 255);
+                c.g.circle(-54, 20, 5);
+                c.g.fill();
+            }
+        }
+        const heroName = CHARS.find(h => h.id === this._poolHero)?.name.split('·')[0] ?? this._poolHero;
+        this._poolStateLbl.string = configured
+            ? `${heroName}：白名单 ${list.length}/${AUGMENT_DB.length}（白名单外的强化不会刷出）`
+            : `${heroName}：默认全池（未配置）`;
+    }
+
+    /** 点击网格：进出白名单。未配置态点击=从全池移除该卡；清到 0 张自动回到默认全池。 */
+    private _togglePoolCell(id: string) {
+        const list = loadHeroPools()[this._poolHero] ?? [];
+        const all = AUGMENT_DB.map(a => a.id);
+        let next: string[];
+        if (list.length === 0) next = all.filter(x => x !== id);
+        else if (list.indexOf(id) >= 0) next = list.filter(x => x !== id);
+        else next = [...list, id];
+        // 空数组即默认全池：全取消与恢复默认等价（rollOptions 不允许产出空池卡页）
+        setHeroPool(this._poolHero, next);
+        this.onHeroPoolChanged?.(this._poolHero);
+        this._refreshPoolCells();
     }
 
     // ── 数值调试浮层（无CD / 三路倍率） ─────────────────────

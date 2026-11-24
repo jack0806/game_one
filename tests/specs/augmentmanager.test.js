@@ -156,16 +156,16 @@ test('满格后新海克斯装备失败，升档不受格子限制', () => {
 test('定价溢价：银/金每购1次+10%，彩每购1次+100%（按档位稀有度计价）', () => {
     const am = new AugmentManager();
     const speed = byId('hex01');       // prices [10, 40, 150]（2026-09-21 数值下调后）
-    const blueprint = byId('hex15');   // 单档彩 500
+    const blueprint = byId('hex15');   // 单档金 200（2026-11-25 彩→金重做）
     assert.equal(am.priceOf(speed, 1), 10);
     assert.equal(am.priceOf(speed, 2), 40);
     assert.equal(am.priceOf(speed, 3), 150);
     am.recordPurchase('silver', 10);
     assert.equal(am.priceOf(speed, 1), 11);   // 10 × 1.1
 
-    assert.equal(am.priceOf(blueprint, 1), 500);
-    am.recordPurchase('prismatic', 500);
-    assert.equal(am.priceOf(blueprint, 1), 1000);  // 500 × 2
+    assert.equal(am.priceOf(blueprint, 1), 200);
+    am.recordPurchase('gold', 200);
+    assert.equal(am.priceOf(blueprint, 1), 220);  // 200 × 1.1（金档+10%）
 });
 
 test('卖出回退加成并回收75%实付价', () => {
@@ -205,18 +205,33 @@ test('实付价由 equip 累计到被升级/叠加的实例（卖出按各实例
     assert.equal(am.sellValue(am.functional[2]), 21, '卖出按各实例实付 75% 回收');
 });
 
-test('海克斯15 进阶蓝图：下一个新海克斯 +1 档（封顶3，功能海克斯同样受益）', () => {
+test('海克斯15 进阶蓝图（2026-11-25 重做）：购后本局买入的银/金档三档技能卡直升彩档', () => {
     const am = new AugmentManager();
     const game = wireAm(makeMockGame(), am);
     const p = makeStatsPlayer();
 
     am.equip({ id: 'hex15' }, p, game);
-    assert.equal(am.nextLevelBonus, 1);
+    assert.equal(am.blueprintPromote, true, '置位直升彩档标记');
     assert.equal(am.active.length, 0, '蓝图本身是一次性');
 
-    am.equip({ id: 'hex03' }, p, game);
-    assert.equal(am.functional[0].level, 2, '新功能海克斯直接 Lv2（不占格也吃蓝图加成）');
-    assert.equal(am.nextLevelBonus, 0, '加成已消费');
+    // 银档买入三档技能卡（荆棘甲壳 45/180/650）→ 直升 Lv3 彩档
+    am.equip({ id: 'hex33', level: 1 }, p, game);
+    assert.equal(am.active[0].level, 3, '银档买入直升彩档');
+    assert.equal(am.active[0].rarity, 'prismatic');
+
+    // 功能性三档卡不受益（40 金银档直升 800 金彩档特权会击穿经济）
+    am.equip({ id: 'hex01', level: 1 }, p, game);
+    assert.equal(am.functional[0].level, 1, '功能卡不吃蓝图直升');
+
+    // 单档技能卡无彩档可升，不受影响
+    am.equip({ id: 'hex25', level: 1 }, p, game);
+    const tianlei = am.active.find(a => a.id === 'hex25');
+    assert.equal(tianlei.level, 1, '单档卡不直升');
+    assert.equal(tianlei.rarity, 'gold');
+
+    // 升级卡路径：持有 Lv1 的三档技能卡，再买升级卡也直取 Lv3
+    am.equip({ id: 'hex33', level: 2 }, p, game);
+    assert.equal(am.active.find(a => a.id === 'hex33').level, 3, '升级卡同样直取彩档');
 });
 
 test('rollOptions：三张卡带档位与价格，卡面稀有度=档位稀有度，已持有的非一次性不再重复出现', () => {

@@ -87,7 +87,7 @@ export type AugDef = AugmentDef;
 // ── 通用辅助（GameManager / 技能海克斯共用） ─────────────
 
 export function spawnExplosion(player: any, x: number, y: number, dmg: number, radius: number, game: any,
-        element?: 'thunder' | 'frost'): void {
+        element?: 'thunder' | 'frost', onHit?: (e: any) => void): void {
     if (!game) return;
     const explode = () => {
         if (element) game.particles?.elementImpact?.(x, y, element, radius);
@@ -98,6 +98,7 @@ export function spawnExplosion(player: any, x: number, y: number, dmg: number, r
             if (e.alive && Vec.dist(e.x, e.y, x, y) < radius
                 && game.arenaLineClear?.(x, y, e.x, e.y) !== false) {
                 e.takeDamage(dmg, player, game);
+                onHit?.(e);
             }
         }
     };
@@ -512,10 +513,12 @@ export const AUGMENT_DB: AugmentDef[] = [
       } },
 
     // ─── 一次性海克斯 ─────────────────────────────────────
-    { id: 'hex15', index: 15, rarity: 'prismatic', icon: 'hex15', name: '进阶蓝图', category: '一次性',
-      prices: [500], values: [1], oneShot: true,
-      descAt: () => '下一个获得的海克斯强化提升一个等级（最高 Lv.3）',
-      onLevel(_p, game) { const am = game?.augmentManager; if (am) am.nextLevelBonus = (am.nextLevelBonus || 0) + 1; } },
+    // 2026-11-25 重做：彩→金。旧效果"下一个海克斯+1档"改为——购后本局买入的
+    // 银/金档三档技能卡直升彩档（Lv3），升级卡同样直取（见 AugmentManager._equip）
+    { id: 'hex15', index: 15, rarity: 'gold', icon: 'hex15', name: '进阶蓝图', category: '一次性',
+      prices: [200], values: [1], oneShot: true,
+      descAt: () => '购买后本局：接下来购入的可升级技能强化（银/金档）直接以彩色 Lv.3 入手',
+      onLevel(_p, game) { const am = game?.augmentManager; if (am) am.blueprintPromote = true; } },
 
     { id: 'hex16', index: 16, rarity: 'silver', icon: 'hex16', name: '点金手', category: '一次性',
       prices: [40, 200, 800], values: [0.25, 0.5, 1.0],
@@ -693,7 +696,7 @@ export const AUGMENT_DB: AugmentDef[] = [
 
     { id: 'hex25', index: 25, rarity: 'gold', icon: 'hex25', name: '天雷', category: '技能',
       prices: [110], values: [1],
-      descAt: () => '每 5 秒降下天雷，对雷击点 150 码圆形区域造成 80 点伤害',
+      descAt: () => '每 5 秒降下天雷，对雷击点 150 码圆形区域造成 80 点伤害；被命中者触雷 5 秒：防御降低 50%，受到的伤害额外 25% 以真实伤害结算',
       _t: 5,
       onLevel(_p, _g, _from, to) { this._t = to ? 5 : 0; },
       onUpdate(p, dt, game) {
@@ -705,7 +708,12 @@ export const AUGMENT_DB: AugmentDef[] = [
           if (!alive.length) { this._t = 0.5; return; }
           const target: any = Rng.pick(alive);
           game?.particles?.lightning?.(target.x, target.y - 320, target.x, target.y, '#9fe8ff');
-          spawnExplosion(p, target.x, target.y, 80, 150, game);
+          // 2026-11-24 金色强化修正：命中附加 5 秒触雷（防御-50%、受伤 25% 转真伤，
+          // 减免与真伤结算在 EnemyBase.takeDamage 按 thunderMarkT 生效）
+          spawnExplosion(p, target.x, target.y, 80, 150, game, undefined, (e: any) => {
+              e.thunderMarkT = 5;
+              game?.floatingText?.spawn?.(e.x, e.y - 60, '触雷！', '#ffd700', 14, true);
+          });
           game?.floatingText?.spawn?.(target.x, target.y - 46, '天雷！', '#9fe8ff', 16, true);
       } },
 
@@ -742,15 +750,22 @@ export const AUGMENT_DB: AugmentDef[] = [
           if (to > 0) game?.cutBossHp?.(0.10, p);
       } },
 
-    { id: 'hex29', index: 29, rarity: 'prismatic', icon: 'hex29', name: '再来一次（强化版）', category: '一次性',
-      prices: [500], values: [1],
-      descAt: () => '接下来每次遇到强化选择，都可免费刷新 5 次',
+    // 2026-11-25 调整：彩→金，追加免费次数用尽后的付费刷新费用 -50%
+    { id: 'hex29', index: 29, rarity: 'gold', icon: 'hex29', name: '再来一次（强化版）', category: '一次性',
+      prices: [160], values: [1],
+      descAt: () => '接下来每次遇到强化选择，都可免费刷新 5 次；此后的刷新费用降低 50%',
       onLevel(_p, game, _from, to) {
           const am = game?.augmentManager;
           if (!am) return;
           // 免费刷新次数后台可调（freeRefreshCount，默认 5）
-          if (to > 0) am.freeRefreshes = Math.max(am.freeRefreshes || 0, GameConfig.get('freeRefreshCount'));
-          else am.freeRefreshes = 0;
+          if (to > 0) {
+              am.freeRefreshes = Math.max(am.freeRefreshes || 0, GameConfig.get('freeRefreshCount'));
+              // 付费刷新费用减半（与合理避税同值不叠加，卖出还原）
+              am.refreshCostMult = Math.min(am.refreshCostMult || 1, 0.5);
+          } else {
+              am.freeRefreshes = 0;
+              am.refreshCostMult = 1;
+          }
       } },
 
     { id: 'hex30', index: 30, rarity: 'silver', icon: 'hex30', name: '合理避税', category: '一次性',
@@ -768,7 +783,7 @@ export const AUGMENT_DB: AugmentDef[] = [
 
     { id: 'hex32', index: 32, rarity: 'gold', icon: 'hex32', name: '保命分身', category: '技能',
       prices: [140], values: [1],
-      descAt: () => '血量低于 10% 时，向鼠标方向丢出一个嘲讽假人分身吸引怪物仇恨（落定后持续 6 秒，内置 30 秒冷却）',
+      descAt: () => '血量低于 10% 时，向鼠标方向丢出一个嘲讽假人，吸引全场怪物转火围攻（近战围殴、远程开火均打假人；假人有血量可被击破）。落定后持续 6 秒，内置 30 秒冷却',
       _cloneCd: 0,
       onLevel(_p, game, _from, to) { this._cloneCd = 0; if (!to) game?.despawnLifeClone?.(); },
       onUpdate(p, dt, game) {

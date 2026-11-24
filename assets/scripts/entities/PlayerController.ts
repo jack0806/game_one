@@ -50,6 +50,8 @@ export interface PlayerStats extends CharStats {
     explosionMult: number;
     turretBonus: number;
     freezeBonus: number;
+    /** 冰霜狙击手被动·狙击枪：攻速封顶0.85 + 额外攻速转攻击力（换算在 getAtkSpd/getDamage） */
+    sniperStance: boolean;
     [key: string]: any;
 }
 
@@ -94,6 +96,8 @@ export class PlayerController extends Component {
     private _cosmosCd    = 0;
     /** 格雷夫被动·洞察：标记周期计时（每2.5秒刷新一次周围标记）。 */
     private _insightTimer = 0;
+    /** 狙击枪被动基准：init 时的面板攻速。词条/装备/buff 带来的提升都算"额外攻速"。 */
+    private _baseAtkSpd = 1;
     _rCharge             = 0;
     ultReady             = false;
 
@@ -203,11 +207,15 @@ export class PlayerController extends Component {
             eliteBonus: 0, maxAugments: 6, previewAugments: false,
             _bloodAwakening: false, _coreOverflow: false, _coreUsed: false,
             _reikPassive: false, insightMark: false, thornWhip: false, explosionMult: 1, turretBonus: 1, freezeBonus: 0,
+            sniperStance: false,
             lifestealRate: 0, maxShield: 0,
             // 海克斯词条字段（data/AugmentDB.ts）：射程/近战多段/弱点标记/不灭协议
             rangeBonus: 0, meleeExtraHits: 0, weakspotArmed: false,
             hasHexGuard: false, _hexGuardShieldMult: 2, _hexGuardCd: 0,
         };
+
+        // 狙击枪被动基准：在词条/装备/buff 介入前记录面板攻速
+        this._baseAtkSpd = this.stats.attackSpeed;
 
         this.hp     = this.stats.maxHp;
         this.shield = 0;
@@ -233,6 +241,12 @@ export class PlayerController extends Component {
         let d = this.stats.damage * this.damageMulti;
         // 化气为剑(海克斯26)：攻速按 1:0.75 动态转化为攻击力（随 buff/词条实时联动）
         if (this.stats.swordMode) d += this.getAtkSpd() * 0.75;
+        // 冰霜狙击手被动·攻速转换：额外攻速按 0.8:1 转为攻击力乘区
+        // （额外攻速的另 0.2 在 getAtkSpd 归还攻速，两处都取 raw 口径避免互相喂值）
+        if (this.stats.sniperStance) {
+            const extra = Math.max(0, this.rawAtkSpd() - this._baseAtkSpd);
+            d *= 1 + (extra / this._baseAtkSpd) * 0.8;
+        }
         // 形态加成（时空行者攻击形态等）：附加到所有技能与普攻
         d *= this.formDamageMult;
         if (this.stats._reikPassive) {
@@ -254,10 +268,22 @@ export class PlayerController extends Component {
         return d;
     }
 
-    getAtkSpd(): number {
+    /** buff/形态乘区后的原始攻速（未套用狙击枪被动转换）。 */
+    private rawAtkSpd(): number {
         let s = this.stats.attackSpeed;
         for (const b of this._buffs) if (b.mods.atkSpd) s *= b.mods.atkSpd;
         return s * this.formAtkSpdMult;
+    }
+
+    getAtkSpd(): number {
+        let s = this.rawAtkSpd();
+        // 冰霜狙击手被动·狙击枪：额外攻速只有 20% 保留为攻速，且封顶 0.85
+        // （攻速到 0.85 后这 20% 直接遗失，但 0.8 的攻击力转换仍继续生效）
+        if (this.stats.sniperStance) {
+            const extra = Math.max(0, s - this._baseAtkSpd);
+            s = Math.min(0.85, this._baseAtkSpd + extra * 0.2);
+        }
+        return s;
     }
 
     getSpeed(): number {

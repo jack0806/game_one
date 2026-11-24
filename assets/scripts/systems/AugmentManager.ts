@@ -26,6 +26,13 @@ export class AugmentManager {
     maxSlots: number       = 5;
     /** 海克斯15 进阶蓝图：下一个新获得的海克斯 +1 档（消费后清零）。 */
     nextLevelBonus         = 0;
+    /** 进阶蓝图(hex15·2026-11-25 重做)：购后本局买入的银/金档三档技能卡直升彩档。 */
+    blueprintPromote       = false;
+    /**
+     * 每英雄专属强化池（2026-11-25）：白名单外的卡不进刷新池。
+     * null = 不过滤（默认全池）；由 GameManager 开局按 HeroAugPool 注入。
+     */
+    heroPoolFilter: string[] | null = null;
     /** 本局各稀有度已购张数（定价溢价用）。 */
     boughtPerRarity: Record<string, number> = { silver: 0, gold: 0, prismatic: 0 };
     /** 本局已选用过的一次性海克斯 id（只能选择一次，商店不再刷出）。 */
@@ -189,6 +196,8 @@ export class AugmentManager {
             const pool: AugmentDef[] = [];
             const poolWeights: number[] = [];
             for (const a of AUGMENT_DB) {
+                // 每英雄专属强化池：白名单外的卡不进池（null = 默认全池）
+                if (this.heroPoolFilter && this.heroPoolFilter.indexOf(a.id) < 0) continue;
                 // 该海克斯没有这一档；单档海克斯（蓝图/壁垒/元素暴击）只进
                 // 自身稀有度的卡池（彩单档进彩档池、银单档进银档池）——否则
                 // 彩色卡会从银档池漏出，破坏"彩色极小概率"的档位概率
@@ -233,6 +242,12 @@ export class AugmentManager {
                     if (a.prices.length > 1 && level >= 2) {
                         w *= level === 2 ? GameConfig.get('augSkipGoldMult') : GameConfig.get('augSkipPrismMult');
                     }
+                    // 2026-11-25 单档金色技能卡（天雷/闪电网链/实习刺客/保命分身/
+                    // 风行节奏）：没有银档入口、只能从金档池出现，天然比多档家族卡
+                    // 难见（实测 ~1%/槽，20 刷不见概率过半）——权重提校正可见度
+                    if (a.prices.length <= 1 && a.rarity === 'gold') {
+                        w *= GameConfig.get('augGoldSingleMult');
+                    }
                 }
                 pool.push(a); poolWeights.push(w * elemBoost);
             }
@@ -248,8 +263,10 @@ export class AugmentManager {
         }
         // 2026-11-09 元素闭环：集齐任意四种元素且尚未持有/未固定元素暴击时，
         // 本次刷新必出一张 hex19（替换第一张）——辛苦凑齐四元素的下一刷必有兑现入口。
+        // 英雄池过滤同样适用：hex19 不在白名单时不硬塞（白名单外的卡不可见）。
         if (this.elementSetComplete() && !this.ownedOf('hex19') &&
             !this._oneShotUsed.has('hex19') && !this.pinnedCards.some(p => p.id === 'hex19') &&
+            !(this.heroPoolFilter && this.heroPoolFilter.indexOf('hex19') < 0) &&
             !results.find(r => r.id === 'hex19') && results.length > 0) {
             const def = AUGMENT_DB.find(a => a.id === 'hex19');
             if (def) results[0] = this._makeCard(def, 1, false);
@@ -372,7 +389,9 @@ export class AugmentManager {
                 if (def.prices.length <= 1 && !opts?.force) return false;
                 const from = existing.level ?? 1;
                 if (from >= 3) return false;
-                const to = Math.min(3, Math.max(from + 1, card.level ?? from + 1));
+                let to = Math.min(3, Math.max(from + 1, card.level ?? from + 1));
+                // 进阶蓝图（2026-11-25 重做）：升级卡同样直取彩档
+                if (this.blueprintPromote && to < 3) to = 3;
                 existing.level = to;
                 existing.tier = to;
                 existing.rarity = rarityForLevel(def, to);
@@ -390,6 +409,11 @@ export class AugmentManager {
         if (this.nextLevelBonus > 0) {
             level = Math.min(3, level + this.nextLevelBonus);
             this.nextLevelBonus = 0;
+        }
+        // 进阶蓝图（2026-11-25 重做）：购后本局买入的银/金档三档技能卡直升彩档。
+        // 只对技能卡生效——功能性三档卡 40 金银档直升 800 金彩档特权会击穿经济。
+        if (this.blueprintPromote && def.prices.length >= 3 && def.category === '技能' && level < 3) {
+            level = 3;
         }
         const inst: AugmentDef = {
             ...def,
@@ -465,6 +489,8 @@ export class AugmentManager {
         this.functional = [];
         this.maxSlots = 5;
         this.nextLevelBonus = 0;
+        this.blueprintPromote = false;
+        this.heroPoolFilter = null;
         this.boughtPerRarity = { silver: 0, gold: 0, prismatic: 0 };
         this._oneShotUsed = new Set();
         this.freeRefreshes = 0;

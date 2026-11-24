@@ -75,6 +75,8 @@ export interface PlayerProfile {
     bestAugLevel?: number;
     /** v3：仓库材料库存（materialId → 数量；旧档缺省空）。 */
     materials?: Record<string, number>;
+    /** 2026-11-24 海克斯商店「兑换·第6格」：不屈徽记+熔火核心各1换永久第6技能格（一次性）。 */
+    augSlotExchanged?: boolean;
     /** v3：Boss 专属收藏记录（已拥有即该件绝版；消耗型的充能另记 materials）。 */
     bossUniques?: string[];
     /** v3：Boss 专属软保底计数（bossId → 连续未掉次数）。 */
@@ -637,6 +639,35 @@ export class SaveSystem {
         p.materials[id] -= n;
         this.save();
         return true;
+    }
+
+    /** 「兑换·第6格」是否已兑换过（一次性，跨局永久）。 */
+    static isAugSlotExchanged(): boolean {
+        return this.load().augSlotExchanged === true;
+    }
+
+    /**
+     * 兑换第 6 技能格：消耗 不屈徽记(core_revive)+熔火核心(core_reforge) 各 1。
+     * 任一不足则整体不扣（先扣的回滚）；成功即永久记录，二次调用恒 false。
+     */
+    static exchangeAugSlot(): boolean {
+        if (this.load().augSlotExchanged) return false;
+        if (!this.consumeMaterial('core_revive', 1)) return false;
+        if (!this.consumeMaterial('core_reforge', 1)) {
+            this.addMaterial('core_revive', 1); // 熔火核心不足：回滚已扣的不屈徽记
+            return false;
+        }
+        const p = this.load();
+        p.augSlotExchanged = true;
+        this.save();
+        return true;
+    }
+
+    /** 仅置「战术扩容」兑换标志（兑换台配方路径：材料已由 recipeConsume 统一扣除）。 */
+    static markAugSlotExchanged(): void {
+        const p = this.load();
+        p.augSlotExchanged = true;
+        this.save();
     }
 
     /** 单件/批量出售材料：按 DropDB 售价折核心币，返回本次所得核心币。 */

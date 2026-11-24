@@ -141,16 +141,18 @@ test('boss精英:精英/Boss增伤150%,装备时削减当前Boss 10%生命上限
 
 // ── 再来一次（强化版）(hex29) ────────────────────────────────
 
-test('再来一次(强化版):每次强化选择重置5次免费刷新,卸下清零', () => {
+test('再来一次(强化版):每次强化选择重置5次免费刷新+付费刷新费减半,卸下还原', () => {
     const am = new AugmentManager();
     const game = makeMockGame();
     game.augmentManager = am;                      // 词条 onLevel 经 game.augmentManager 回写
     const p = makePlayer();
     am.equip({ id: 'hex29' }, p, game);
     assert.equal(am.freeRefreshes, 5, '装备后免费刷新5次');
+    assert.equal(am.refreshCostMult, 0.5, '免费次数用尽后的付费刷新费用减半');
     am.freeRefreshes = 2;                          // 模拟本页已用3次
     am.unequip('hex29', p, game);
     assert.equal(am.freeRefreshes, 0, '卸下后免费刷新清零');
+    assert.equal(am.refreshCostMult, 1, '卸下后费用还原');
 });
 
 // ── 合理避税 (hex30) ─────────────────────────────────────────

@@ -62,6 +62,8 @@ export interface AugShopCtx {
     sell(inst: AugDef): boolean;
     /** 当前波次三档稀有度的出现概率（百分比，和为 100）。 */
     odds(): { silver: number; gold: number; prismatic: number };
+    /** 技能格上限（兑换台「战术扩容」后为 6；缺省按 5 显示）。 */
+    slotCap?(): number;
     done(): void;
 }
 
@@ -557,9 +559,11 @@ export class AugSelectUI extends Component {
 
     private _refreshChips() {
         const owned = this._ctx?.owned() ?? [];
-        // 功能性海克斯不占 5 个技能格：计数分开显示，标签加 [功] 前缀区分
+        // 功能性海克斯不占技能格：计数分开显示，标签加 [功] 前缀区分
+        // 格上限跟随兑换台「战术扩容」（5 或 6），与 AugmentManager.maxSlots 同源
         const funcCount = owned.filter(o => o.category === '功能').length;
-        this._ownedLbl.string = `技能 ${owned.length - funcCount}/5 格   ·   功能 ${funcCount}（不占格）`;
+        const slotCap = this._ctx?.slotCap?.() ?? 5;
+        this._ownedLbl.string = `技能 ${owned.length - funcCount}/${slotCap} 格   ·   功能 ${funcCount}（不占格）`;
         const pages = Math.max(1, Math.ceil(owned.length / this._chips.length));
         this._chipPage = Math.min(this._chipPage, pages - 1);
         this._chipPager.active = pages > 1;

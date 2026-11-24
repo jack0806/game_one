@@ -26,7 +26,7 @@ test('分档定价：Lv.1银15-50 / Lv.2金100-250 / Lv.3彩500-1000，单档海
         // 2026-11-09 用户调整：纯给钱卡（战争红利）免费发放，价格全 0 不走区间
         if (a.prices.every(v => v === 0)) continue;
         if (a.prices.length === 1) {
-            // 单档海克斯：进阶蓝图（彩500）/ 应急壁垒（银35）
+            // 单档海克斯：进阶蓝图（金200）/ 应急壁垒（银35）
             assert.ok(inBand(a.prices[0], a.rarity), `${a.id} 单档价 ${a.prices[0]} 超出 ${a.rarity} 区间`);
             continue;
         }
@@ -42,8 +42,9 @@ test('等级即稀有度：多档海克斯 Lv.1/2/3 对应 银/金/彩', () => {
     assert.equal(rarityForLevel(multi, 1), 'silver');
     assert.equal(rarityForLevel(multi, 2), 'gold');
     assert.equal(rarityForLevel(multi, 3), 'prismatic');
-    // 单档：进阶蓝图固定彩、应急壁垒固定银
-    assert.equal(rarityForLevel(AUGMENT_DB.find(a => a.id === 'hex15'), 1), 'prismatic');
+    // 单档：进阶蓝图固定金（2026-11-25 彩→金重做）、应急壁垒固定银
+    assert.equal(rarityForLevel(AUGMENT_DB.find(a => a.id === 'hex15'), 1), 'gold');
+    assert.equal(AUGMENT_DB.find(a => a.id === 'hex29').rarity, 'gold', '再来一次（强化版）同为金色');
     assert.equal(rarityForLevel(AUGMENT_DB.find(a => a.id === 'hex18'), 1), 'silver');
 });
 

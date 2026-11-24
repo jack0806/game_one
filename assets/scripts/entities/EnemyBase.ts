@@ -230,6 +230,8 @@ export class EnemyBase {
     _frostMarkT = 0;
     /** 暗元素腐蚀标记剩余（同上，Boss 也可被腐蚀）。 */
     _shadowMarkT = 0;
+    /** 天雷·触雷剩余（hex25 金色强化）：5秒内防御减半、受伤的25%额外以真实伤害结算。 */
+    thunderMarkT = 0;
 
     /** 变异：混沌节拍 — WaveManager 每5秒对随机一批敌人调用此方法施加临时增益。 */
     applyChaosBuff(mult: number, duration: number): void {
@@ -276,7 +278,7 @@ export class EnemyBase {
         this._dashSteps = 0; this._dashStepT = 0;
         this._inkUsed = false; this._oneShot = false;
         this.miniEnraged = false;
-        this._frostStacks = 0; this._frostMarkT = 0; this._shadowMarkT = 0;
+        this._frostStacks = 0; this._frostMarkT = 0; this._shadowMarkT = 0; this.thunderMarkT = 0;
         // 侧移包抄：只有依赖贴身输出的近战单位参与（远程/机制怪保持直线意图，保证弹道可读）。
         // 偏置按创建序循环分配（-1/0/1），不用随机——同屏自然错落且测试可复现。
         if (['grunt', 'shield', 'exploder', 'golem', 'elite_grunt', 'miniboss',
@@ -572,7 +574,9 @@ export class EnemyBase {
         if (attacker?.stats?.perkFrostBonus && (this.frozen > 0 || this._frostMarkT > 0)) {
             dmg *= 1 + attacker.stats.perkFrostBonus;
         }
-        const mitigation = this.armor / (this.armor + 100);
+        // 天雷·触雷：防御降低50%（护甲值减半参与减伤公式，效果随标记到期恢复）
+        const effArmor = this.thunderMarkT > 0 ? this.armor * 0.5 : this.armor;
+        const mitigation = effArmor / (effArmor + 100);
         dmg = Math.max(1, dmg * (1 - mitigation));
         this.hp  -= dmg;
         if (this.type === 'gold_scavenger') this.scavengerHitBoost = 0.8;
@@ -638,6 +642,12 @@ export class EnemyBase {
             }
             if (pstats.dropSlow) { this.slowMult = 0.8; this._slowTimer = 2; }
             else if (pstats.dropStrongSlow) { this.slowMult = 0.4; this._slowTimer = 2.5; }
+        }
+
+        // 天雷·触雷：受到的伤害额外 25% 以真实伤害结算（基于未减免的原始伤害，
+        // 无视护甲/护盾；真伤致死走 takeTrueDamage 的幂等死亡结算）
+        if (this.thunderMarkT > 0 && this.alive) {
+            this.takeTrueDamage(rawDmg * 0.25, attacker, game);
         }
 
         if (this.hp <= 0) this._die(attacker, game);
@@ -1042,6 +1052,7 @@ export class EnemyBase {
         // 元素扩展标记递减（冰寒潮/暗腐蚀——独立字段不吃 Boss DoT 免疫）
         if (this._frostMarkT > 0) this._frostMarkT = Math.max(0, this._frostMarkT - dt);
         if (this._shadowMarkT > 0) this._shadowMarkT = Math.max(0, this._shadowMarkT - dt);
+        if (this.thunderMarkT > 0) this.thunderMarkT = Math.max(0, this.thunderMarkT - dt);
         // 护盾兵举盾姿态循环：每9秒举盾3秒（举盾期正面减伤70%见 takeDamage）。
         if (this.type === 'shield') {
             if (this._guardT > 0) this._guardT = Math.max(0, this._guardT - dt);
@@ -1410,9 +1421,10 @@ export class EnemyBase {
         let frostShot = false;
         let arcShot = false;
         let acidShot: [number, number] | undefined;
-        // 玩家隐身（实习刺客 intern_stealth）期间整体停火：与保命分身同级的
-        // 「不可选中」——远程不出手（连射/瞄准一并暂停），结束后按原节奏恢复。
-        if (this.rangedRange > 0 && !lifeClone?.alive && !player.untargetable) {
+        // 玩家隐身（实习刺客 intern_stealth）期间整体停火：不可选中时远程不出手
+        // （连射/瞄准一并暂停），结束后按原节奏恢复。保命分身存活时目标参数已是
+        // 假人（GameManager 传参替换），远程照常瞄准假人开火、由假人吃弹。
+        if (this.rangedRange > 0 && !player.untargetable) {
             // 盗神·薇娅：被盗技能的远程出手空放并失措2秒；冷却就绪的普攻出手前被截取
             if (this._skillStolen && kleptoStagger(this, game)) return;
             if (this._atkCd <= 0 && player.stats?.klepto

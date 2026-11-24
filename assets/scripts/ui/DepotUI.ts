@@ -407,20 +407,22 @@ export class DepotUI {
             depotLabel(chargePanel, `×${SaveSystem.materialCount(id)}`, x + 22, -18, 52, 34, 22,
                 SaveSystem.materialCount(id) > 0 ? C.gold : C.border, true);
         });
-        // 右侧：兑换台配方
+        // 右侧：兑换台配方（8 条纵排；间距 56 保证底部不越界）
         const bench = this._section(body, 'ExchangeBench', '兑换台 · 配方', 390, -26, 374, 516);
         const recipes = RECIPES.filter(r => r.id !== 'r_sellall');
         recipes.forEach((recipe, i) => {
-            const ok = recipeCostMet(recipe, materials) && SaveSystem.coreCoins() >= recipe.coins;
-            const button = this._button(bench, `Recipe_${recipe.id}`, '', 0, 172 - i * 61, 340, 54, () => {
+            // 战术扩容是一次性兑换：已完成则永久灰显，不可再点
+            const augSlotDone = recipe.id === 'r_augslot' && SaveSystem.isAugSlotExchanged();
+            const ok = !augSlotDone && recipeCostMet(recipe, materials) && SaveSystem.coreCoins() >= recipe.coins;
+            const button = this._button(bench, `Recipe_${recipe.id}`, '', 0, 172 - i * 56, 340, 50, () => {
                 this._craftRecipe(recipe);
             }, ok ? C.cyan : C.border, { disabled: !ok, size: 18 });
             depotDropArt(button, recipeVisualId(recipe.id), -137, 0, 44);
-            depotLabel(button, recipe.name, 18, 10, 225, 26, 18, ok ? C.text : C.muted);
-            depotLabel(button, `手续费 ${recipe.coins} 核心币`, 18, -14, 225, 22, 13, C.muted);
+            depotLabel(button, augSlotDone ? `${recipe.name} · 已完成` : recipe.name, 18, 8, 225, 26, 17,
+                augSlotDone ? C.gold : ok ? C.text : C.muted);
+            depotLabel(button, augSlotDone ? '技能格已扩至 6（永久）' : `手续费 ${recipe.coins} 核心币`,
+                18, -14, 225, 22, 13, augSlotDone ? C.gold : C.muted);
         });
-        depotLabel(bench, '材料 + 核心币 · 产出自动入仓',
-            0, -239, 350, 24, 14, C.muted);
     }
 
     /** 独立陈列所有实际身份；不修改任何掉率、收藏状态或存档。 */
@@ -471,6 +473,11 @@ export class DepotUI {
     private _craftRecipe(recipe: RecipeDef): void {
         const profile = SaveSystem.load();
         const materials = profile.materials ?? {};
+        // 战术扩容是一次性兑换：材料扣减前先拦住已兑换的重复点击
+        if (recipe.id === 'r_augslot' && SaveSystem.isAugSlotExchanged()) {
+            this._notice = '技能格已扩容至 6，无需再次兑换'; this._noticeColor = C.gold;
+            this._render(); return;
+        }
         if (!recipeCostMet(recipe, materials)) { this._render(); return; }
         if (recipe.coins > 0 && !SaveSystem.spendCoreCoins(recipe.coins)) {
             this._notice = '核心币手续费不足'; this._noticeColor = C.danger; this._render(); return;
@@ -527,6 +534,12 @@ export class DepotUI {
                 SaveSystem.addCoreCoins(recipe.produce.coins ?? 0);
                 this._notice = `献礼完成 · 核心币 +${recipe.produce.coins ?? 0}`;
                 this._noticeColor = C.gold;
+                break;
+            case 'augSlot':
+                // 战术扩容：材料已由 recipeConsume 统一扣除，这里只落永久标志
+                SaveSystem.markAugSlotExchanged();
+                this._notice = '战术扩容完成 · 技能强化格 5→6（下局起永久生效）';
+                this._noticeColor = C.cyan;
                 break;
         }
         this._render();

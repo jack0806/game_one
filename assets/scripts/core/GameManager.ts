@@ -43,6 +43,7 @@ import { EnemyBase }         from '../entities/EnemyBase';
 import { BossController }    from '../entities/BossController';
 import { BulletPool }        from '../entities/BulletController';
 import { AugmentManager }    from '../systems/AugmentManager';
+import { heroPoolFilterOf }  from '../systems/HeroAugPool';
 import { WaveManager }       from '../systems/WaveManager';
 import { Economy, ShopItem, nextAugRefreshCost, difficultyGoldMult } from '../systems/Economy';
 import { SaveSystem } from '../systems/SaveSystem';
@@ -683,6 +684,10 @@ export class GameManager extends Component {
         this._testUI.onGetHero        = () => this._char?.id ?? CHARS[0]!.id;
         this._testUI.onGrantAugment   = (hexId) => this.grantTestAugment(hexId);
         this._testUI.onGetAugments    = () => this.getTestAugments();
+        // 英雄强化池编辑即时生效：当前测试房的英雄被改动时同步本局过滤
+        this._testUI.onHeroPoolChanged = (heroId) => {
+            if (this._char?.id === heroId) this._augMgr.heroPoolFilter = heroPoolFilterOf(heroId);
+        };
         this._testUI.onAdvanceBossPhase = () => this.advanceTestBossPhase();
         this._testUI.onCycleChapter   = () => this.cycleTestChapter();
         this._testUI.onToggleTargetPause = (on) => this.setTestTargetPaused(on);
@@ -871,6 +876,11 @@ export class GameManager extends Component {
             2000 * tunedGoldStage(this._chapter) * difficultyGoldMult(this._difficulty?.id)
             * GameConfig.get('killGoldCapMult'));
         this._augMgr.reset();
+        // 兑换台「战术扩容」：不屈徽记+熔火核心兑换过的档位，正式局开局即 6 格
+        // （测试房不注入——单位数值要求精确等于表内数值）
+        if (SaveSystem.isAugSlotExchanged()) this._augMgr.maxSlots = 6;
+        // 每英雄专属强化池（测试房配置）：白名单外的卡本局不进刷新池
+        this._augMgr.heroPoolFilter = heroPoolFilterOf(char.id);
         this._waveMgr.reset();
         // v4：难度数量倍率注入（简单 0.85 / 普通 1 / 困难 1.1 / 地狱 1.2）× 后台难度数量乘区
         this._waveMgr.countMult = (this._difficulty?.countMult ?? 1) * GameConfig.get('diffCountMult');
@@ -1359,6 +1369,8 @@ export class GameManager extends Component {
         this._difficulty = undefined;
         this._economy.reset();
         this._augMgr.reset();
+        // 每英雄专属强化池在测试房同样生效（本房即配置预览场；强制授予不走刷新，不受限）
+        this._augMgr.heroPoolFilter = heroPoolFilterOf(this._char.id);
         this._waveMgr.reset();
         this._bullets.reset();
         this._particles.clear();
@@ -2771,6 +2783,8 @@ export class GameManager extends Component {
                 return true;
             },
             odds: () => this._augRarityOdds(),
+            // 技能格上限（兑换台「战术扩容」后为 6；持有条「X/N 格」实时跟随）
+            slotCap: () => this._augMgr.maxSlots,
             done: onDone,
         };
     }
@@ -2849,11 +2863,14 @@ export class GameManager extends Component {
         if (this._playerDeathPending) return;
 
         // Enemies
+        // 保命分身(海克斯32)：假人存续期敌人 AI 目标整体替换为假人（近战转火
+        // 围殴、远程瞄准假人开火）——玩家借机走位回血；假人到期/被击破自动恢复
+        const tauntTarget = this._lifeClone?.alive ? this._lifeClone : this._player;
         for (let i = this._enemies.length - 1; i >= 0; i--) {
             const e = this._enemies[i];
             if (!(this.state === 'testRoom' && this._testTargetPaused)) {
                 const oldX = e.x, oldY = e.y;
-                e.update(dt, this._player, this);
+                e.update(dt, tauntTarget, this);
                 if (e.alive) {
                     const deltaX = e.x - oldX, deltaY = e.y - oldY;
                     const next = Math.hypot(deltaX, deltaY) > 120
@@ -5492,8 +5509,12 @@ export class GameManager extends Component {
      * 保命分身(海克斯32)：血量低于10%时向鼠标方向丢出一个嘲讽假人分身。
      * 假人沿鼠标方向飞行约 0.35 秒后落定（2026-11-12 修正：旧版直接生成在
      * 离玩家最远的场地角落，常落在画面焦点之外），落定瞬间发出嘲讽（浮字+
-     * 粒子）；存续期间小怪 AI 改追假人（见 EnemyBase 的仇恨牵引），为主角
-     * 解围。持续 6 秒；同一时间最多一个。冷却（30秒）由词条 onUpdate 维护。
+     * 粒子）。
+     * 2026-11-25 仇恨牵引实装：假人存续期间，敌人 AI 的目标参数整体替换为
+     * 假人（见 _updatePlaying 的 e.update 调用）——近战转火围殴假人、远程
+     * 照常瞄准开火（子弹命中判定在 BulletController），假人有血量可被击破，
+     * 到期/破碎/玩家阵亡即失效。持续 6 秒；同一时间最多一个。
+     * 冷却（30秒）由词条 onUpdate 维护。
      */
     spawnLifeClone(player: any): void {
         if (this._lifeClone?.alive) return;
@@ -5504,10 +5525,28 @@ export class GameManager extends Component {
         const sx = player.x, sy = player.y;
         const tx = clamp(sx + dx * 320, 30, CANVAS_W - 30);
         const ty = clamp(sy + dy * 320, 30, PLAYFIELD_BOTTOM - 30);
+        // 假人血量：吃得住一轮围殴但不至无敌（玩家maxHp×1.5，下限300）
+        const cloneHp = Math.max(300, Math.round((player.stats?.maxHp ?? 80) * 1.5));
         const clone: any = {
-            x: sx, y: sy, r: 18, alive: true, kind: 'lifeClone',
+            x: sx, y: sy, r: 18, radius: 18, alive: true, kind: 'lifeClone',
+            hp: cloneHp, maxHp: cloneHp,
+            // 敌人 AI 以玩家同形接口使用假人（瞄准/攻击/技能判定）
+            stats: {}, untargetable: false,
+            moveX: 0, moveY: 0, lastMoveX: 0, lastMoveY: 0,
             _t: 6, _fly: 0.35, _sx: sx, _sy: sy, _tx: tx, _ty: ty, _taunted: false,
             owner: player,
+            applyBuff() { /* 控制类减益对假人无意义，直接吞掉 */ },
+            takeDamage(dmg: number, g: GameManager) {
+                if (!clone.alive || clone._fly > 0) return;
+                clone.hp -= dmg;
+                if (clone.hp <= 0) {
+                    clone.alive = false;
+                    if (g._lifeClone === clone) g._lifeClone = null;
+                    g._floatText?.spawn(clone.x, clone.y - 40, '假人破碎', '#b18cff', 15, true);
+                    g._particles?.explode?.(clone.x, clone.y, '#b18cff', 60);
+                    g._audio?.playSfx?.('hit', 0.5);
+                }
+            },
         };
         clone.update = (dt: number, g: GameManager) => {
             if (clone._fly > 0) {

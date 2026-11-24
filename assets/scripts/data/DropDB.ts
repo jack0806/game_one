@@ -254,7 +254,7 @@ export function rollConsumableFor(
     return null;
 }
 
-// ── 仓库兑换台配方（8 条；手续費为核心币） ─────────────────────
+// ── 仓库兑换台配方（9 条；手续費为核心币） ─────────────────────
 export interface RecipeDef {
     id: string;
     name: string;
@@ -262,7 +262,7 @@ export interface RecipeDef {
     cost: Record<string, number>;
     /** 核心币手续费。 */
     coins: number;
-    produce: { kind: 'equipment' | 'reforge' | 'elementBottle' | 'box' | 'prism' | 'coins'; mapId?: number; coins?: number };
+    produce: { kind: 'equipment' | 'reforge' | 'elementBottle' | 'box' | 'prism' | 'coins' | 'augSlot'; mapId?: number; coins?: number };
     desc: string;
 }
 
@@ -281,6 +281,9 @@ export const RECIPES: RecipeDef[] = [
       produce: { kind: 'coins', coins: 200 }, desc: '天罚余烬 ×4 → 核心币 ×200' },
     { id: 'r_star',    name: '星陨锻造', cost: { mat_star: 5, part_psyon: 3 }, coins: 20,
       produce: { kind: 'equipment' }, desc: '陨星碎片 ×5 + 异能粉尘 ×3 → 自选词缀的史诗装备' },
+    // 2026-11-24 战术扩容：永久第 6 技能格（一次性；下局起每局开局生效）
+    { id: 'r_augslot', name: '战术扩容', cost: { core_revive: 1, core_reforge: 1 }, coins: 0,
+      produce: { kind: 'augSlot' }, desc: '不屈徽记 ×1 + 熔火核心 ×1 → 技能强化格 5→6（永久，限一次）' },
     { id: 'r_sellall', name: '直接出售', cost: {}, coins: 0,
       produce: { kind: 'coins' }, desc: '仓库材料页签：单件 / 批量出售（售价见材料表）' },
 ];

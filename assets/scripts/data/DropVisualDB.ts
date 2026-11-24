@@ -58,5 +58,6 @@ export const DEPOT_TILE_DROP_IDS = ['equip_dmg', 'equip_hp', 'equip_crit', 'equi
 
 export function recipeVisualId(recipeId: string): string {
     return ({ r_forge: 'supply_box', r_reforge: 'core_reforge', r_element: 'core_element', r_arsenal: 'supply_box',
-        r_chaos: 'core_prism', r_tribute: 'core_coin', r_star: 'mat_star', r_sellall: 'core_coin' })[recipeId] ?? 'supply_box';
+        r_chaos: 'core_prism', r_tribute: 'core_coin', r_star: 'mat_star', r_augslot: 'unsc_badge',
+        r_sellall: 'core_coin' })[recipeId] ?? 'supply_box';
 }
