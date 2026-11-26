@@ -126,6 +126,8 @@ test('配方材料明细:普通/充能/通配key都解析为可读名称与正�
     assert.deepEqual(lines.map(l => l.name), ['不屈徽记', '熔火核心'], '充能 key 解析为中文名');
     assert.deepEqual(lines.map(l => [l.need, l.have]), [[1, 1], [1, 0]], '需求与持有数正确');
     assert.deepEqual(lines.map(l => l.iconId), ['core_revive', 'core_reforge'], '图标 id 原样透传');
+    // 来源提示：充能材料给到章节级（不点名具体 Boss）
+    assert.deepEqual(lines.map(l => l.source), ['来源：第1章首领掉落', '来源：第2章首领掉落']);
 
     // 通配行：*map 取最大单种持有，*anyMap 取图域合计
     const reforge = RECIPES.find(r => r.id === 'r_reforge');   // { '*anyMap': 2, part_mech: 2 }
@@ -133,14 +135,24 @@ test('配方材料明细:普通/充能/通配key都解析为可读名称与正�
     const anyMap = lines.find(l => l.key === '*anyMap');
     assert.equal(anyMap.have, 4, '任意图域合计 1+3');
     assert.equal(anyMap.need, 2);
+    assert.match(anyMap.source, /第1~6章/, '通配行来源给到图域章节级');
     const mech = lines.find(l => l.key === 'part_mech');
     assert.equal(mech.name, '机械零件', '普通材料 id 解析名称');
     assert.equal(mech.have, 1);
+    assert.match(mech.source, /机械系/, '普通材料来源带系别定向');
 
     const forge = RECIPES.find(r => r.id === 'r_forge');       // { '*map': 3 }
     lines = recipeCostLines(forge, { mat_waste: 1, mat_gear: 5 });
     assert.equal(lines[0].have, 5, '同一种图域材料取最大单种持有');
     assert.equal(lines[0].need, 3);
+});
+
+test('配方产出作用说明:每种 produce.kind 都有非空文案', () => {
+    const { recipeProduceDesc } = require('../dist/data/DropDB');
+    for (const r of RECIPES) {
+        assert.ok(recipeProduceDesc(r).length > 4, `${r.id} 产出说明不应为空`);
+    }
+    assert.match(recipeProduceDesc(RECIPES.find(r => r.id === 'r_augslot')), /5→6/, '战术扩容说明格数变化');
 });
 
 // ── 高频刃词缀：未解锁不进池，解锁后进池 ──────────────────────

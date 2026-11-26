@@ -336,6 +336,8 @@ export interface RecipeCostLine {
     have: number;
     /** 图标解析用的 id（通配给任意图域材料图，充能 id 原样透传给 dropVisual）。 */
     iconId: string;
+    /** 来源章节提示（2026-11-25：只到章节/系别级，不点名具体 Boss；详情见掉落图鉴）。 */
+    source: string;
 }
 
 export function recipeCostLines(recipe: RecipeDef, materials: Record<string, number>): RecipeCostLine[] {
@@ -344,17 +346,43 @@ export function recipeCostLines(recipe: RecipeDef, materials: Record<string, num
         const need = recipe.cost[key];
         if (key === '*map') {
             const best = MAP_MATERIAL_IDS.reduce((m, id) => Math.max(m, materials[id] ?? 0), 0);
-            lines.push({ key, name: '任意图域材料（同一种）', need, have: best, iconId: 'mat_waste' });
+            lines.push({ key, name: '任意图域材料（同一种）', need, have: best, iconId: 'mat_waste',
+                source: '来源：第1~6章对应图域小怪' });
         } else if (key === '*anyMap') {
             const total = MAP_MATERIAL_IDS.reduce((s, id) => s + (materials[id] ?? 0), 0);
-            lines.push({ key, name: '任意图域材料（合计）', need, have: total, iconId: 'mat_waste' });
+            lines.push({ key, name: '任意图域材料（合计）', need, have: total, iconId: 'mat_waste',
+                source: '来源：第1~6章对应图域小怪' });
         } else {
             // 普通 key 可能是 MATERIALS id，也可能是充能 id（不屈徽记/熔火核心等，
             // 名字挂在 BOSS_UNIQUES 的 charge 上）
             const name = MATERIALS.find(m => m.id === key)?.name
                 ?? BOSS_UNIQUES.find(b => b.charge === key)?.name ?? key;
-            lines.push({ key, name, need, have: materials[key] ?? 0, iconId: key });
+            lines.push({ key, name, need, have: materials[key] ?? 0, iconId: key,
+                source: materialSourceOf(key) });
         }
     }
     return lines;
+}
+
+/** 材料来源提示（章节级；具体掉落详情展示在掉落图鉴）。 */
+export function materialSourceOf(id: string): string {
+    const mat = MATERIALS.find(m => m.id === id);
+    if (mat) return `来源：${mat.desc.split('（')[0]}`;
+    const boss = BOSS_UNIQUES.find(b => b.charge === id || b.id === id);
+    if (boss) return `来源：第${boss.bossId.replace('ch', '')}章首领掉落`;
+    return '';
+}
+
+/** 配方产出的作用说明（兑换台详情显示用）。 */
+export function recipeProduceDesc(recipe: RecipeDef): string {
+    switch (recipe.produce.kind) {
+        case 'equipment': return '随机装备：入仓后装配备战，下局开局提供属性加成';
+        case 'reforge':   return '重铸充能：仓库内重铸 1 件装备的词缀（品质保留）';
+        case 'elementBottle': return '元素瓶充能：下局开局随机元素附武 60 秒';
+        case 'box':       return '装备箱：随机装备（品质随进度），自动入仓';
+        case 'prism':     return '混沌棱镜充能：下局商店首次开页必含 1 张彩色强化';
+        case 'coins':     return '核心币：局外货币，仓库/军需商店/兑换台通用';
+        case 'augSlot':   return '技能强化格 5→6（永久生效，仅可兑换一次）';
+    }
+    return '';
 }

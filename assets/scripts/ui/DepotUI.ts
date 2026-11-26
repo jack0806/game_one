@@ -1,5 +1,5 @@
 // 军需商店 / 仓库（原装备库）/ 兑换台共用全屏终端；真实存档驱动，插画不烧录文字或状态。
-import { BlockInputEvents, Color, Graphics, HorizontalTextAlignment, Label, Node, Sprite, UITransform } from 'cc';
+import { BlockInputEvents, Color, Graphics, Label, Node, Sprite, UITransform } from 'cc';
 import { applyArtSprite } from '../core/SpriteUtils';
 import { visibleDesignWidth, visibleDesignHeight } from '../core/ScreenFit';
 import { attachEnableRedraw, registerKeyboardModalScope } from '../core/UIStyle';
@@ -13,7 +13,8 @@ import {
     depotEquipmentName, depotEquipmentStat, depotInventory,
 } from '../data/DepotCatalog';
 import { Equipment, EQUIP_AFFIXES, EQUIP_QUALITY_LABEL, equipmentSellValue, rollEquipmentDrop } from '../data/EquipmentDB';
-import { MATERIALS, RECIPES, RecipeDef, recipeConsume, recipeCostMet, recipeCostLines } from '../data/DropDB';
+import { MATERIALS, RECIPES, RecipeDef, recipeConsume, recipeCostMet, recipeCostLines,
+    recipeProduceDesc } from '../data/DropDB';
 import { globalChapter } from '../data/LevelIndex';
 import { GameConfig } from '../data/GameConfig';
 import { DROP_VISUALS, DropCategory, recipeVisualId } from '../data/DropVisualDB';
@@ -435,45 +436,64 @@ export class DepotUI {
         });
     }
 
-    /** 兑换台详情视图：材料明细（名称/需求/持有）+ 手续费 + 确认/取消。 */
+    /** 中文硬拆行（兑换台详情用）：按固定字数断行，逐行独立 label——
+     *  不依赖 Label 自动换行，杜绝多行文本互相叠印（2026-11-25 字体重叠修正）。 */
+    private _wrapCn(text: string, maxChars: number): string[] {
+        const lines: string[] = [];
+        let cur = '';
+        for (const ch of text) {
+            cur += ch;
+            if (cur.length >= maxChars) { lines.push(cur); cur = ''; }
+        }
+        if (cur) lines.push(cur);
+        return lines;
+    }
+
+    /** 兑换台详情视图：配方说明 + 产出作用 + 材料明细（含来源章节）+ 手续费 + 确认/取消。
+     *  所有文本逐行手工排版，行距固定，不使用自动换行。 */
     private _renderRecipeDetail(bench: Node, recipe: RecipeDef, materials: Record<string, number>): void {
         const augSlotDone = recipe.id === 'r_augslot' && SaveSystem.isAugSlotExchanged();
         depotDropArt(bench, recipeVisualId(recipe.id), -150, 228, 46);
         depotLabel(bench, recipe.name, 20, 228, 280, 32, 24, C.text, true);
 
-        const desc = depotLabel(bench, recipe.desc, 0, 156, 330, 88, 15, C.muted, true);
-        desc.enableWrapText = true; desc.lineHeight = 21;
-        desc.horizontalAlign = HorizontalTextAlignment.CENTER;
+        // 配方转换说明（最多 2 行，13px，行距 22）
+        this._wrapCn(recipe.desc, 21).slice(0, 2)
+            .forEach((ln, i) => depotLabel(bench, ln, 0, 190 - i * 22, 330, 20, 13, C.muted));
+        // 产出作用（金色，最多 2 行）
+        this._wrapCn(`产出 · ${recipeProduceDesc(recipe)}`, 21).slice(0, 2)
+            .forEach((ln, i) => depotLabel(bench, ln, 0, 134 - i * 22, 330, 20, 13, C.gold));
 
-        depotLabel(bench, '— 兑换所需 —', 0, 72, 340, 24, 15, C.cyan, true);
+        depotLabel(bench, '— 兑换所需 —', 0, 84, 340, 22, 15, C.cyan, true);
         const lines = recipeCostLines(recipe, materials);
         lines.forEach((line, i) => {
-            const y = 26 - i * 54;
+            const y = 40 - i * 74;
             const enough = line.have >= line.need;
-            depotDropArt(bench, line.iconId, -128, y, 38);
-            depotLabel(bench, line.name, -86, y + 10, 180, 24, 16, C.text);
-            depotLabel(bench, `持有 ${line.have}`, -86, y - 12, 180, 20, 13, enough ? C.cyan : C.danger);
-            depotLabel(bench, `需 ${line.need}`, 118, y, 90, 30, 22, enough ? C.cyan : C.danger, true);
+            depotDropArt(bench, line.iconId, -128, y - 8, 38);
+            depotLabel(bench, line.name, -84, y + 16, 180, 22, 16, C.text);
+            depotLabel(bench, `持有 ${line.have} · 需 ${line.need}`, -84, y - 5, 190, 18, 13,
+                enough ? C.cyan : C.danger);
+            depotLabel(bench, line.source, -84, y - 24, 210, 16, 12, C.muted);
         });
         // 核心币手续费（0 时也显示，保持结构一致）
-        const coinsY = 26 - lines.length * 54;
+        const coinsY = 40 - lines.length * 74 - 12;
         const coinsEnough = SaveSystem.coreCoins() >= recipe.coins;
         depotLabel(bench, `核心币手续费 ${recipe.coins}（持有 ${SaveSystem.coreCoins()}）`,
-            0, coinsY - 6, 330, 24, 15, coinsEnough ? C.cyan : C.danger);
+            0, coinsY, 330, 20, 14, coinsEnough ? C.cyan : C.danger);
 
         const canCraft = !augSlotDone && recipeCostMet(recipe, materials) && coinsEnough;
         const confirm = this._button(bench, 'RecipeConfirm', canCraft ? '确认兑换' : (augSlotDone ? '已完成' : '材料不足'),
-            0, coinsY - 64, 200, 42, () => {
+            0, coinsY - 46, 200, 40, () => {
                 this._selectedRecipe = '';
                 this._craftRecipe(recipe);
             }, canCraft ? C.cyan : C.border, { disabled: !canCraft, size: 18 });
         confirm.on(Node.EventType.TOUCH_END, () => {
             if (!canCraft) { this._notice = augSlotDone ? '该配方已完成，无需再次兑换' : '材料或核心币不足'; this._noticeColor = C.danger; this._render(); }
         }, this);
-        this._button(bench, 'RecipeBack', '返回列表', 0, coinsY - 116, 200, 38, () => {
+        this._button(bench, 'RecipeBack', '返回列表', 0, coinsY - 96, 200, 36, () => {
             this._selectedRecipe = '';
             this._render();
         }, new Color(70, 90, 110, 255), { size: 16 });
+        depotLabel(bench, '材料掉落详情见「掉落图鉴」页签', 0, -234, 330, 16, 12, C.muted);
     }
 
     /** 独立陈列所有实际身份；不修改任何掉率、收藏状态或存档。 */
