@@ -7,7 +7,7 @@ const cc = require('cc');
 const {
     BOSS_UNIQUES, CONSUMABLES, MATERIALS, RECIPES, MAP_MATERIAL_IDS,
     settleGoldToCoreCoins, rollBossUnique, bossUniquesOf,
-    rollMaterialFor, rollConsumableFor, recipeCostMet, recipeConsume,
+    rollMaterialFor, rollConsumableFor, recipeCostMet, recipeConsume, recipeCostLines,
 } = require('../dist/data/DropDB.js');
 const { EQUIP_AFFIXES, rollEquipmentDrop } = require('../dist/data/EquipmentDB.js');
 const { SaveSystem } = require('../dist/systems/SaveSystem.js');
@@ -116,6 +116,31 @@ test('兑换配方:通配判定(*map/*anyMap)与扣减一致', () => {
     assert.ok(recipeConsume(reforge, mixed));
     assert.equal((mixed.mat_waste + mixed.mat_gear), 0, '通配扣减到位');
     assert.equal(mixed.part_mech, 0);
+});
+
+// ── 配方材料明细（兑换台详情视图，2026-11-25）──────────────────
+test('配方材料明细:普通/充能/通配key都解析为可读名称与正确的持有数', () => {
+    // 战术扩容：充能 id（core_revive/core_reforge）名字挂在 BOSS_UNIQUES.charge 上
+    const augslot = RECIPES.find(r => r.id === 'r_augslot');
+    let lines = recipeCostLines(augslot, { core_revive: 1, core_reforge: 0 });
+    assert.deepEqual(lines.map(l => l.name), ['不屈徽记', '熔火核心'], '充能 key 解析为中文名');
+    assert.deepEqual(lines.map(l => [l.need, l.have]), [[1, 1], [1, 0]], '需求与持有数正确');
+    assert.deepEqual(lines.map(l => l.iconId), ['core_revive', 'core_reforge'], '图标 id 原样透传');
+
+    // 通配行：*map 取最大单种持有，*anyMap 取图域合计
+    const reforge = RECIPES.find(r => r.id === 'r_reforge');   // { '*anyMap': 2, part_mech: 2 }
+    lines = recipeCostLines(reforge, { mat_waste: 1, mat_gear: 3, part_mech: 1 });
+    const anyMap = lines.find(l => l.key === '*anyMap');
+    assert.equal(anyMap.have, 4, '任意图域合计 1+3');
+    assert.equal(anyMap.need, 2);
+    const mech = lines.find(l => l.key === 'part_mech');
+    assert.equal(mech.name, '机械零件', '普通材料 id 解析名称');
+    assert.equal(mech.have, 1);
+
+    const forge = RECIPES.find(r => r.id === 'r_forge');       // { '*map': 3 }
+    lines = recipeCostLines(forge, { mat_waste: 1, mat_gear: 5 });
+    assert.equal(lines[0].have, 5, '同一种图域材料取最大单种持有');
+    assert.equal(lines[0].need, 3);
 });
 
 // ── 高频刃词缀：未解锁不进池，解锁后进池 ──────────────────────

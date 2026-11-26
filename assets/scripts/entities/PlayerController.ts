@@ -4,7 +4,6 @@ import type { EnemyHitContext } from '../data/CombatArtDB';
 // ============================================================
 import { _decorator, Component, Node, Sprite, UITransform, Color } from 'cc';
 import { Vec, Rng, clamp } from '../core/MathUtils';
-import { CrowdEscape, CROWD_CORROSION_DAMAGE, CROWD_ESCAPE_DURATION } from '../core/CombatCollision';
 import { CANVAS_W, CANVAS_H, PLAYFIELD_BOTTOM } from '../core/Constants';
 import { CHARACTERS, CharDef, CharStats, SKILL_Q_CD, SKILL_E_CD, fireStoredAttacks } from '../data/CharacterDB';
 import { GameConfig } from '../data/GameConfig';
@@ -78,7 +77,6 @@ export class PlayerController extends Component {
     alive   = true;
     /** 测试房间「玩家无敌」开关：true 时跳过一切伤害结算，便于观察 Boss 技能。 */
     godMode = false;
-    readonly crowdEscape = new CrowdEscape();
     /** 持续伤害（测试房小boss毒刺/高能光束等）：吃护甲、不吃无敌帧，可叠加。 */
     dots: DotEffect[] = [];
     color   = '#00ffcc';
@@ -222,7 +220,6 @@ export class PlayerController extends Component {
         this.x      = CANVAS_W / 2;
         this.y      = CANVAS_H / 2;
         this.alive  = true;
-        this.crowdEscape.reset();
         this._buffs = [];
         this._rCharge = 0;
         this._thornPending = [];
@@ -322,12 +319,6 @@ export class PlayerController extends Component {
     /** 挂持续伤害（毒刺/高能光束等），同一来源可叠加。 */
     applyDot(dps: number, dur: number, color = '#cc66ff', type = 'dot'): void {
         this.dots.push({ type, dps, timeLeft: dur, color });
-    }
-
-    /** 突围腐蚀固定扣5点，护盾优先；免伤规则沿用受击保护，不产生硬直或震屏。 */
-    takeCrowdCorrosion(game: any): void {
-        this.takeDamage(CROWD_CORROSION_DAMAGE, game, { corrosion: true, impact: { source: 'acid_sac', kind: 'acid' } });
-        this._iframeTimer = Math.max(this._iframeTimer, CROWD_ESCAPE_DURATION);
     }
 
     takeDamage(amount: number, game: any, opts?: { ignoreIframe?: boolean; impact?: EnemyHitContext; corrosion?: boolean }): void {
@@ -478,8 +469,7 @@ export class PlayerController extends Component {
     // ── 每帧更新 ─────────────────────────────────────────
     tickMovement(dt: number, input: any, game?: any): void {
         if (!this.alive || this._buffs.some(b => b.mods.noMove || b.mods.stun) || this.getSpeed() <= 0) {
-            this.crowdEscape.reset();
-            return;
+                return;
         }
         let mx = input.moveX, my = input.moveY;
         if (mx !== 0 && my !== 0) { mx *= 0.707; my *= 0.707; }

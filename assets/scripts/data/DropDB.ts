@@ -289,8 +289,7 @@ export const RECIPES: RecipeDef[] = [
 ];
 
 /** 通配消耗：'*map'=任意同一种图域材料；'*anyMap'=任意图域材料合计。 */
-export function recipeCostMet(recipe: RecipeDef, materials: Record<string, number>): boolean {
-    const have = { ...materials };
+export function recipeCostMet(recipe: RecipeDef, materials: Record<string, number>): boolean {    const have = { ...materials };
     const mapIds = MAP_MATERIAL_IDS;
     for (const key in recipe.cost) {
         const need = recipe.cost[key];
@@ -327,4 +326,35 @@ export function recipeConsume(recipe: RecipeDef, materials: Record<string, numbe
         }
     }
     return true;
+}
+
+/** 配方材料明细行（兑换台详情展示用，2026-11-25）：名称/需求/持有与展示图标。 */
+export interface RecipeCostLine {
+    key: string;
+    name: string;
+    need: number;
+    have: number;
+    /** 图标解析用的 id（通配给任意图域材料图，充能 id 原样透传给 dropVisual）。 */
+    iconId: string;
+}
+
+export function recipeCostLines(recipe: RecipeDef, materials: Record<string, number>): RecipeCostLine[] {
+    const lines: RecipeCostLine[] = [];
+    for (const key of Object.keys(recipe.cost)) {
+        const need = recipe.cost[key];
+        if (key === '*map') {
+            const best = MAP_MATERIAL_IDS.reduce((m, id) => Math.max(m, materials[id] ?? 0), 0);
+            lines.push({ key, name: '任意图域材料（同一种）', need, have: best, iconId: 'mat_waste' });
+        } else if (key === '*anyMap') {
+            const total = MAP_MATERIAL_IDS.reduce((s, id) => s + (materials[id] ?? 0), 0);
+            lines.push({ key, name: '任意图域材料（合计）', need, have: total, iconId: 'mat_waste' });
+        } else {
+            // 普通 key 可能是 MATERIALS id，也可能是充能 id（不屈徽记/熔火核心等，
+            // 名字挂在 BOSS_UNIQUES 的 charge 上）
+            const name = MATERIALS.find(m => m.id === key)?.name
+                ?? BOSS_UNIQUES.find(b => b.charge === key)?.name ?? key;
+            lines.push({ key, name, need, have: materials[key] ?? 0, iconId: key });
+        }
+    }
+    return lines;
 }

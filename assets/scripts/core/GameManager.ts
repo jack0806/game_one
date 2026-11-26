@@ -1,5 +1,5 @@
 import { enemyProjectileArt, enemyProjectileSize, UNIT_ATTACK_ART } from '../data/CombatArtDB';
-import { separatePlayerBodies, moveEnemyBody } from './CombatCollision';
+import { moveEnemyBody } from './CombatCollision';
 import { drawAttackSector, drawChargeLane, drawEnergyBeam, drawEnergyArc, localSectorBounds, sectorPath } from './CombatVfx';
 import {
     _decorator, Component, Node, Graphics, Color, Vec2, Vec3,
@@ -406,8 +406,6 @@ export class GameManager extends Component {
             if (this._inCombat() && this._player?.alive) {
                 this._player.tickMovement(dt, this._input, this);
                 this.achievementTracker?.recordMovement(this._player);
-                separatePlayerBodies(this._player, this._enemies, (x, y, dx, dy, radius) =>
-                    moveInArena(this._arena, x, y, dx, dy, radius));
                 if (this._input.justPressed('Escape')) this._pauseCombat();
                 if (this._input.isKeyMPressed()) this._openStats();
             }
@@ -2891,8 +2889,6 @@ export class GameManager extends Component {
         if (this._playerDeathPending) return;
 
         // Bullets
-        separatePlayerBodies(this._player, this._enemies, (x, y, dx, dy, radius) =>
-            moveInArena(this._arena, x, y, dx, dy, radius));
         this._bullets.update(dt, this._enemies, this._player, this);
         this._bullets.updateEnemyBullets(dt, this._player, this);
         if (this._playerDeathPending) return;
@@ -2982,10 +2978,6 @@ export class GameManager extends Component {
 
         // 引导/延迟发射计时（暂停冻结，换局作废）
         this._updateTimers(dt);
-
-        // 延迟技能/召唤也可能改变位置；渲染前统一收尾，避免一帧穿身。
-        separatePlayerBodies(this._player, this._enemies, (x, y, dx, dy, radius) =>
-            moveInArena(this._arena, x, y, dx, dy, radius));
 
         // Combo timer decay
         if (this.comboTimer > 0) {
@@ -4744,13 +4736,11 @@ export class GameManager extends Component {
         return moveInArena(this._arena, x, y, dx, dy, radius);
     }
 
-    movePlayerBody(dx: number, dy: number, dt = 0) {
-        return this._player.crowdEscape.move(this._player, dx, dy, dt, this._enemies,
-            (x, y, mx, my, radius) => moveInArena(this._arena, x, y, mx, my, radius),
-            (enemy, first) => {
-                if (!enemy.dissolveForEscape(this)) return;
-                if (first) this._player.takeCrowdCorrosion(this);
-            });
+    movePlayerBody(dx: number, dy: number, _dt = 0) {
+        // 2026-11-25 玩家调整：角色与怪物没有碰撞体积——移动只受地形约束，
+        // 直接穿过怪物（原 CrowdEscape 被围消散机制随之退役，不会再被兵堆堵路围殴）
+        const p = this._player;
+        return moveInArena(this._arena, p.x, p.y, dx, dy, p.radius);
     }
 
     moveEnemyBody(enemy: EnemyBase, dx: number, dy: number) {

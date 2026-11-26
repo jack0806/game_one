@@ -1,5 +1,5 @@
 // 军需商店 / 仓库（原装备库）/ 兑换台共用全屏终端；真实存档驱动，插画不烧录文字或状态。
-import { BlockInputEvents, Color, Graphics, Label, Node, Sprite, UITransform } from 'cc';
+import { BlockInputEvents, Color, Graphics, HorizontalTextAlignment, Label, Node, Sprite, UITransform } from 'cc';
 import { applyArtSprite } from '../core/SpriteUtils';
 import { visibleDesignWidth, visibleDesignHeight } from '../core/ScreenFit';
 import { attachEnableRedraw, registerKeyboardModalScope } from '../core/UIStyle';
@@ -13,7 +13,7 @@ import {
     depotEquipmentName, depotEquipmentStat, depotInventory,
 } from '../data/DepotCatalog';
 import { Equipment, EQUIP_AFFIXES, EQUIP_QUALITY_LABEL, equipmentSellValue, rollEquipmentDrop } from '../data/EquipmentDB';
-import { MATERIALS, RECIPES, RecipeDef, recipeConsume, recipeCostMet } from '../data/DropDB';
+import { MATERIALS, RECIPES, RecipeDef, recipeConsume, recipeCostMet, recipeCostLines } from '../data/DropDB';
 import { globalChapter } from '../data/LevelIndex';
 import { GameConfig } from '../data/GameConfig';
 import { DROP_VISUALS, DropCategory, recipeVisualId } from '../data/DropVisualDB';
@@ -33,6 +33,8 @@ export class DepotUI {
     private _inventoryPage = 0;
     private _confirmSale = '';
     private _choosingSlot = false;
+    /** 兑换台：当前查看材料明细的配方 id（空=配方列表视图）。 */
+    private _selectedRecipe = '';
     private _notice = '';
     private _noticeColor = C.cyan;
     private _balance!: Label;
@@ -59,7 +61,7 @@ export class DepotUI {
     show(page: DepotPage): void {
         this._page = page;
         this._confirmSale = ''; this._choosingSlot = false; this._notice = '';
-        this._quality = -1; this._inventoryPage = 0;
+        this._quality = -1; this._inventoryPage = 0; this._selectedRecipe = '';
         this.node.active = true;
         this.fitToVisible(); this._render();
     }
@@ -215,7 +217,7 @@ export class DepotUI {
     }
 
     private _clearAction(): void {
-        this._confirmSale = ''; this._choosingSlot = false; this._notice = '';
+        this._confirmSale = ''; this._choosingSlot = false; this._selectedRecipe = ''; this._notice = '';
     }
 
     private _pedestal(parent: Node): void {
@@ -410,19 +412,68 @@ export class DepotUI {
         // 右侧：兑换台配方（8 条纵排；间距 56 保证底部不越界）
         const bench = this._section(body, 'ExchangeBench', '兑换台 · 配方', 390, -26, 374, 516);
         const recipes = RECIPES.filter(r => r.id !== 'r_sellall');
+        const selected = recipes.find(r => r.id === this._selectedRecipe);
+        if (selected) {
+            this._renderRecipeDetail(bench, selected, materials);
+            return;
+        }
         recipes.forEach((recipe, i) => {
             // 战术扩容是一次性兑换：已完成则永久灰显，不可再点
             const augSlotDone = recipe.id === 'r_augslot' && SaveSystem.isAugSlotExchanged();
             const ok = !augSlotDone && recipeCostMet(recipe, materials) && SaveSystem.coreCoins() >= recipe.coins;
             const button = this._button(bench, `Recipe_${recipe.id}`, '', 0, 172 - i * 56, 340, 50, () => {
-                this._craftRecipe(recipe);
-            }, ok ? C.cyan : C.border, { disabled: !ok, size: 18 });
+                // 点击先看材料明细（2026-11-25），确认后才兑换——材料珍贵的配方防误触
+                this._selectedRecipe = recipe.id;
+                this._notice = '';
+                this._render();
+            }, ok ? C.cyan : C.border, { disabled: false, size: 18 });
             depotDropArt(button, recipeVisualId(recipe.id), -137, 0, 44);
             depotLabel(button, augSlotDone ? `${recipe.name} · 已完成` : recipe.name, 18, 8, 225, 26, 17,
                 augSlotDone ? C.gold : ok ? C.text : C.muted);
             depotLabel(button, augSlotDone ? '技能格已扩至 6（永久）' : `手续费 ${recipe.coins} 核心币`,
                 18, -14, 225, 22, 13, augSlotDone ? C.gold : C.muted);
         });
+    }
+
+    /** 兑换台详情视图：材料明细（名称/需求/持有）+ 手续费 + 确认/取消。 */
+    private _renderRecipeDetail(bench: Node, recipe: RecipeDef, materials: Record<string, number>): void {
+        const augSlotDone = recipe.id === 'r_augslot' && SaveSystem.isAugSlotExchanged();
+        depotDropArt(bench, recipeVisualId(recipe.id), -150, 228, 46);
+        depotLabel(bench, recipe.name, 20, 228, 280, 32, 24, C.text, true);
+
+        const desc = depotLabel(bench, recipe.desc, 0, 156, 330, 88, 15, C.muted, true);
+        desc.enableWrapText = true; desc.lineHeight = 21;
+        desc.horizontalAlign = HorizontalTextAlignment.CENTER;
+
+        depotLabel(bench, '— 兑换所需 —', 0, 72, 340, 24, 15, C.cyan, true);
+        const lines = recipeCostLines(recipe, materials);
+        lines.forEach((line, i) => {
+            const y = 26 - i * 54;
+            const enough = line.have >= line.need;
+            depotDropArt(bench, line.iconId, -128, y, 38);
+            depotLabel(bench, line.name, -86, y + 10, 180, 24, 16, C.text);
+            depotLabel(bench, `持有 ${line.have}`, -86, y - 12, 180, 20, 13, enough ? C.cyan : C.danger);
+            depotLabel(bench, `需 ${line.need}`, 118, y, 90, 30, 22, enough ? C.cyan : C.danger, true);
+        });
+        // 核心币手续费（0 时也显示，保持结构一致）
+        const coinsY = 26 - lines.length * 54;
+        const coinsEnough = SaveSystem.coreCoins() >= recipe.coins;
+        depotLabel(bench, `核心币手续费 ${recipe.coins}（持有 ${SaveSystem.coreCoins()}）`,
+            0, coinsY - 6, 330, 24, 15, coinsEnough ? C.cyan : C.danger);
+
+        const canCraft = !augSlotDone && recipeCostMet(recipe, materials) && coinsEnough;
+        const confirm = this._button(bench, 'RecipeConfirm', canCraft ? '确认兑换' : (augSlotDone ? '已完成' : '材料不足'),
+            0, coinsY - 64, 200, 42, () => {
+                this._selectedRecipe = '';
+                this._craftRecipe(recipe);
+            }, canCraft ? C.cyan : C.border, { disabled: !canCraft, size: 18 });
+        confirm.on(Node.EventType.TOUCH_END, () => {
+            if (!canCraft) { this._notice = augSlotDone ? '该配方已完成，无需再次兑换' : '材料或核心币不足'; this._noticeColor = C.danger; this._render(); }
+        }, this);
+        this._button(bench, 'RecipeBack', '返回列表', 0, coinsY - 116, 200, 38, () => {
+            this._selectedRecipe = '';
+            this._render();
+        }, new Color(70, 90, 110, 255), { size: 16 });
     }
 
     /** 独立陈列所有实际身份；不修改任何掉率、收藏状态或存档。 */

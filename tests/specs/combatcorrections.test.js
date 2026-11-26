@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { separatePlayerBodies, contactDistance } = require('../dist/core/CombatCollision');
+const { contactDistance, moveEnemyBody } = require('../dist/core/CombatCollision');
 const { EnemyBase } = require('../dist/entities/EnemyBase');
 const { PlayerController } = require('../dist/entities/PlayerController');
 const { ParticleManager } = require('../dist/systems/ParticleManager');
@@ -21,30 +21,27 @@ test('断针枪口到锁定英雄位置共线，英雄四种朝向均不会偏�
     }
 });
 
-test('重叠出生、追击与英雄反向挤压逐帧分离，近战仍能命中', () => {
+test('2026-11-25 无碰撞：重叠出生后英雄直接穿过敌人，追击近战仍能命中', () => {
     const p=makePlayer({x:640,y:300,hp:10000}),game=makeMockGame();
     const e=new EnemyBase();e.init('grunt',1,game);e.x=p.x;e.y=p.y;
-    separatePlayerBodies(p,[e],move);
+    // 英雄持续朝敌人另一侧移动（新口径：无敌人障碍，直接位移）
     for(let n=0;n<600;n++) {
-        p.x += (e.x-p.x)*0.02;
-        e.update(1/60,p,game);separatePlayerBodies(p,[e],move);
-        assert.ok(Math.hypot(p.x-e.x,p.y-e.y)>=contactDistance(p,e)-0.02);
+        p.x += (e.x-p.x>=0?1:-1)*0.5;
+        e.update(1/60,p,game);
+        assert.equal(p.y,300,'英雄不被挤压');
     }
-    assert.ok(p.hp<10000,'身体分离不能令近战永远打不到英雄');
+    assert.ok(p.hp<10000,'无碰撞不能令近战永远打不到英雄');
 });
 
-test('墙边首领碰撞不能推出地图，离地和死亡单位不阻挡', () => {
+test('2026-11-25 无碰撞：墙边首领不阻挡英雄，英雄可穿过首领身体', () => {
     const p=makePlayer({x:16,y:300}),e={x:40,y:300,radius:40,isBoss:true,alive:true};
-    separatePlayerBodies(p,[e],move);
-    assert.ok(p.x>=p.radius&&e.x>=e.radius);
-    assert.ok(Math.hypot(p.x-e.x,p.y-e.y)>=contactDistance(p,e)-0.02);
-    for(const extra of [{mechSkyT:1},{dead:true},{alive:false}]) {
-        const ghost={...e,x:p.x,y:p.y,...extra};separatePlayerBodies(p,[ghost],move);
-        assert.equal(ghost.x,p.x);
-    }
+    // 英雄向右穿首领：只受地图边界（move），首领位置不变
+    for(let n=0;n<80;n++) Object.assign(p,move(p.x,p.y,2,0,p.radius??16));
+    assert.ok(p.x>40,'英雄穿过首领位置');
+    assert.equal(e.x,40);assert.equal(e.y,300);
 });
 
-test('六章地形中混合敌群在墙边持续挤压不会重新推入英雄身体', () => {
+test('2026-11-25 无碰撞：六章地形混合敌群围拢时英雄位置不受影响', () => {
     const {arenaForChapter}=require('../dist/data/ChapterArenaDB');
     const {safeArenaPoint,moveInArena,isArenaFree}=require('../dist/core/ArenaGeometry');
     for(let chapter=1;chapter<=6;chapter++) {
@@ -59,9 +56,7 @@ test('六章地形中混合敌群在墙边持续挤压不会重新推入英雄�
                 const a=Math.atan2(p.y-e.y,p.x-e.x);
                 Object.assign(e,advance(e.x,e.y,Math.cos(a)*4,Math.sin(a)*4,e.radius));
             }
-            separatePlayerBodies(p,bodies,advance);
-            assert.ok(isArenaFree(arena,p.x,p.y,p.radius));
-            for(const e of bodies) assert.ok(Math.hypot(p.x-e.x,p.y-e.y)>=contactDistance(p,e)-.02,`第${chapter}章第${frame}帧`);
+            assert.ok(isArenaFree(arena,p.x,p.y,p.radius),'英雄仍在地形内');
         }
     }
 });
@@ -92,13 +87,12 @@ test('持续燃烧与中毒分别播放火苗和毒泡，不串材质', () => {
     }
 });
 
-test('打击停顿独立移动分支仍经过地形和敌人碰撞', () => {
+test('打击停顿独立移动分支仍驱动英雄移动(无碰撞,地形约束在 movePlayerBody 内)', () => {
     const fs=require('node:fs'),path=require('node:path');
     const source=fs.readFileSync(path.join(__dirname,'../../assets/scripts/core/GameManager.ts'),'utf8');
     const branch=source.slice(source.indexOf('if (this._hitStop.active)'),source.indexOf('// ── init helpers'));
     assert.match(branch,/tickMovement\(dt, this\._input, this\)/);
-    assert.match(branch,/separatePlayerBodies\(this\._player, this\._enemies/);
-    assert.match(branch,/moveInArena\(this\._arena/);
+    assert.doesNotMatch(branch,/separatePlayerBodies/,'分离调用已移除');
 });
 
 test('水爆、毒爆、机械落地释放不套火球圆环，也不占用英雄接触配额', () => {
