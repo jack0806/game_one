@@ -5,7 +5,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { CHARS } = require('../dist/data/CharacterDB');
-const { UNIT_CATALOG } = require('../dist/data/BossDB');
+const { UNIT_CATALOG, BOSSES, TEST_BOSSES, MINI_BOSSES, TEST_GRUNTS } = require('../dist/data/BossDB');
+const { splitSkillText, SKILL_Q_CD, SKILL_E_CD } = require('../dist/data/CharacterDB');
+const { ENEMY_COMBAT_NOTES } = require('../dist/data/CodexCombatDB');
+const { CHAPTER_BOSS_SKILLS } = require('../dist/entities/BossChapterSkills');
 const { CODEX_ENTRIES, codexByCategory } = require('../dist/data/MetaProgressionDB');
 
 test('任务树数据已按玩家要求移除,模块只导出图鉴', () => {
@@ -38,6 +41,38 @@ test('图鉴英雄id与CharacterDB保持一致，避免后续新增时静默漂�
         codexByCategory('hero').map(e => e.id).sort(),
         CHARS.map(c => c.id).sort(),
     );
+});
+
+test('测试房所有生成入口均可在图鉴翻页找到，首领别名不产生重复档案', () => {
+    const expected = [...BOSSES.map(b => b.id === 'ch5' ? 'boss_mech' : b.id === 'ch6' ? 'boss_invader' : `boss_${b.id}`),
+        ...TEST_BOSSES.map(b => `boss_${b.kind}`), ...MINI_BOSSES.map(b => b.id), ...TEST_GRUNTS.map(b => b.id)];
+    for (const id of expected) assert.ok(CODEX_ENTRIES.some(e => e.id === id), `缺少 ${id}`);
+    for (const category of ['hero', 'boss', 'miniboss', 'grunt']) {
+        const entries = codexByCategory(category), pages = [];
+        for (let start = 0; start < entries.length; start += 6) pages.push(...entries.slice(start, start + 6));
+        assert.deepEqual(pages, entries);
+    }
+    assert.deepEqual(Object.keys(ENEMY_COMBAT_NOTES).sort(), UNIT_CATALOG.map(u => u.id).sort());
+});
+
+test('英雄被动与QER详情直接读取实际技能和冷却，全部单位都有技能说明与应对建议', () => {
+    for (const hero of CHARS) {
+        const entry = CODEX_ENTRIES.find(e => e.id === hero.id);
+        assert.ok(entry.sections.some(s => s.title === '被动' && s.text === hero.desc));
+        for (const slot of ['q', 'e', 'r']) {
+            const [name, effect] = splitSkillText(hero.skills[slot]);
+            const cd = slot === 'q' ? hero.qCd ?? SKILL_Q_CD : slot === 'e' ? hero.eCd ?? SKILL_E_CD : hero.ultCd;
+            assert.ok(entry.sections.some(s => s.title.startsWith(`${slot.toUpperCase()} · ${name}`) && s.title.includes(`${cd} 秒`) && s.text === effect));
+        }
+    }
+    for (const entry of CODEX_ENTRIES) {
+        assert.ok(entry.sections.length >= 2, `${entry.id} 不可只有一句简介`);
+        for (const section of entry.sections) assert.ok(section.title && section.text.length >= 8, `${entry.id}/${section.title}`);
+    }
+    for (const [chapter, skills] of Object.entries(CHAPTER_BOSS_SKILLS)) {
+        const entry = CODEX_ENTRIES.find(e => e.id === `boss_ch${chapter}`);
+        for (const skill of skills) assert.ok(entry.sections.some(s => s.title === skill.name), `${entry.id} 缺少实际招式 ${skill.name}`);
+    }
 });
 
 test('八位英雄使用独立高清展示原画，PNG尺寸与导入元数据一致', () => {

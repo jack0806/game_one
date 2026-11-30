@@ -5,17 +5,18 @@
 // 后续替换图鉴和成就配置时不需要重做布局。
 
 import {
-    Color, Graphics, HorizontalTextAlignment, Label, Node, Sprite,
+    BlockInputEvents, Color, Graphics, HorizontalTextAlignment, Label, Node, Sprite,
     UITransform, Vec3, VerticalTextAlignment, sys,
 } from 'cc';
 import { styleLabel } from '../core/LabelUtils';
 import { visibleDesignWidth } from '../core/ScreenFit';
 import { loadArtSprite, applyArtSprite } from '../core/SpriteUtils';
 import { createPortraitViewport, fitPortraitFrame, loadPortraitArt } from '../core/PortraitArt';
-import { applyHexButtonSkin, attachEnableRedraw, drawHexPanel, registerKeyboardFocus, UI_PALETTE } from '../core/UIStyle';
+import { applyHexButtonSkin, attachEnableRedraw, drawHexPanel, registerKeyboardFocus, registerKeyboardModalScope, UI_PALETTE } from '../core/UIStyle';
 import { CodexCategory, CodexEntry, CODEX_ENTRIES, codexByCategory } from '../data/MetaProgressionDB';
 import { AchievementDef, SaveSystem } from '../systems/SaveSystem';
 import { ACHIEVEMENT_TYPES } from '../data/AchievementDB';
+import { CodexDetailView } from './CodexDetailView';
 
 export type MetaPageName = 'codex' | 'achievements';
 
@@ -83,8 +84,13 @@ export class MetaPageUI {
     private _codexDetailSub!: Label;
     private _codexDetailDesc!: Label;
     private _codexDetailTraits!: Label;
-    private _codexDetailEncounter!: Label;
     private _codexDetailCombat!: Label;
+    private _codexReaderPanel!: Node;
+    private _codexReader!: CodexDetailView;
+    private _codexReaderArt!: Sprite;
+    private _codexReaderName!: Label;
+    private _codexReaderMeta!: Label;
+    private _codexReaderId = '';
 
     private _achievementCards: AchievementCardView[] = [];
     private _achievementSummary!: Label;
@@ -115,7 +121,10 @@ export class MetaPageUI {
     }
 
     refresh(name: MetaPageName): void {
-        if (name === 'codex') this._showCodexCategory(this._codexCategory);
+        if (name === 'codex') {
+            this._codexReaderPanel.active = false;
+            this._showCodexCategory(this._codexCategory);
+        }
         else {
             // 成就墙：后台改动（参数/成就管理）后进入页面即重建（页签+卡片）
             this._rebuildAchievementTabs();
@@ -194,7 +203,7 @@ export class MetaPageUI {
         this._codexGrid = new Node('CodexGrid'); this._codexGrid.setParent(gridPanel);
         const prev = this._mkButton(gridPanel, '上一页', -270, -212, 116, 36, new Color(86, 128, 153, 255));
         const next = this._mkButton(gridPanel, '下一页', 270, -212, 116, 36, new Color(86, 128, 153, 255));
-        this._codexPageLabel = this._mkLabel(gridPanel, 0, -212, 150, 25, '', 15, WHITE);
+        this._codexPageLabel = this._mkLabel(gridPanel, 0, -212, 270, 25, '', 15, WHITE);
         prev.on(Node.EventType.TOUCH_END, () => this._turnCodexPage(-1));
         next.on(Node.EventType.TOUCH_END, () => this._turnCodexPage(1));
 
@@ -214,9 +223,57 @@ export class MetaPageUI {
         this._mkDivider(detail, 0, -78, 344, cyan);
         this._codexDetailDesc = this._mkLabel(detail, 0, -116, 344, 61, '', 15, WHITE, HorizontalTextAlignment.LEFT, true);
         this._codexDetailCombat = this._mkLabel(detail, 0, -171, 344, 45, '', 14, new Color(190, 213, 226, 255), HorizontalTextAlignment.LEFT, true);
-        this._codexDetailTraits = this._mkLabel(detail, 0, -208, 344, 22, '', 14, GOLD, HorizontalTextAlignment.LEFT);
-        this._codexDetailEncounter = this._mkLabel(detail, 0, -230, 344, 18, '', 13, MUTED, HorizontalTextAlignment.LEFT);
+        this._codexDetailTraits = this._mkLabel(detail, 0, -200, 344, 22, '', 14, GOLD, HorizontalTextAlignment.LEFT);
+        const more = this._mkButton(detail, '技能详情', 0, -228, 344, 34, cyan);
+        more.on(Node.EventType.TOUCH_END, () => {
+            const entry = CODEX_ENTRIES.find(x => x.id === this._codexSelectedId);
+            if (entry) this._openCodexDetails(entry);
+        });
+        this._mkLabel(page, 0, -318, 1100, 24,
+            `与测试房同步：${codexByCategory('hero').length} 名英雄 / ${codexByCategory('boss').length} 位首领 / ${codexByCategory('miniboss').length} 位小首领 / ${codexByCategory('grunt').length} 种小兵 · 使用上一页 / 下一页查看全部`,
+            14, MUTED);
         this._showCodexCategory('hero');
+        this._buildCodexDetails(page);
+    }
+
+    private _buildCodexDetails(page: Node): void {
+        const overlay = new Node('CodexSkillDetails'); overlay.setParent(page);
+        overlay.addComponent(UITransform).setContentSize(visibleDesignWidth(), 720);
+        overlay.addComponent(BlockInputEvents); registerKeyboardModalScope(overlay);
+        const dim = overlay.addComponent(Graphics);
+        const drawDim = () => {
+            const w = visibleDesignWidth();
+            overlay.getComponent(UITransform)!.setContentSize(w, 720);
+            dim.clear(); dim.fillColor = new Color(3, 10, 18, 235); dim.fillRect(-w / 2, -360, w, 720);
+        };
+        drawDim(); attachEnableRedraw(overlay, drawDim);
+        const panel = new Node('SkillArchive'); panel.setParent(overlay);
+        const g = panel.addComponent(Graphics);
+        const draw = () => drawPanel(g, 1160, 632, UI_PALETTE.cyan);
+        draw(); attachEnableRedraw(panel, draw);
+        this._codexReaderName = this._mkLabel(panel, -115, 270, 840, 42, '', 28, WHITE, HorizontalTextAlignment.LEFT);
+        const close = this._mkButton(panel, '返回图鉴', 460, 270, 160, 42, UI_PALETTE.muted);
+        close.on(Node.EventType.TOUCH_END, () => { overlay.active = false; });
+        this._mkDivider(panel, 0, 232, 1080, UI_PALETTE.cyan);
+        this._codexReaderArt = createPortraitViewport(panel, 'ArchivePortrait', 320, 320, -355, 46);
+        this._codexReaderMeta = this._mkLabel(panel, -355, -194, 320, 120, '', 17, MUTED, HorizontalTextAlignment.LEFT, true);
+        this._codexReader = new CodexDetailView(panel, 168, -25, 680, 466);
+        this._mkLabel(panel, 168, -286, 680, 24, '鼠标滚轮 / 拖动右侧滚动条 · 切换单位后回到顶部', 14, MUTED);
+        this._codexReaderPanel = overlay; overlay.active = false;
+    }
+
+    private _openCodexDetails(def: CodexEntry): void {
+        this._codexReaderId = def.id;
+        this._codexReaderPanel.active = true;
+        this._codexReaderName.string = def.name;
+        this._codexReaderMeta.string = `${def.subtitle}\n\n${def.traits.join(' / ')}\n\n发现地 / ${def.encounter}`;
+        this._codexReader.setSections([{ title: '单位介绍', text: def.desc }, ...def.sections]);
+        this._codexReaderArt.spriteFrame = null;
+        loadArtSprite(def.artKey, art => {
+            if (art && this._codexReaderArt.isValid && this._codexReaderId === def.id) {
+                fitPortraitFrame(this._codexReaderArt, art, 320, 320);
+            }
+        });
     }
 
     private _buildCodexTabs(): void {
@@ -261,8 +318,8 @@ export class MetaPageUI {
         this._codexPage = Math.max(0, Math.min(pages - 1, this._codexPage));
         const current = defs.slice(this._codexPage * 6, this._codexPage * 6 + 6);
         const names: Record<CodexCategory, string> = { hero: '英雄阵容', boss: '区域首领', miniboss: '小首领', grunt: '战场小兵' };
-        this._codexGridTitle.string = `${names[this._codexCategory]}  /  点击单位读取战术档案`;
-        this._codexPageLabel.string = `${this._codexPage + 1} / ${pages}`;
+        this._codexGridTitle.string = `${names[this._codexCategory]}  /  当前 ${this._codexPage * 6 + 1}～${Math.min(defs.length, this._codexPage * 6 + 6)}，共 ${defs.length} 个 · 点击查看档案`;
+        this._codexPageLabel.string = `第 ${this._codexPage + 1} / ${pages} 页 · 共 ${defs.length} 个`;
         this._codexStats.string = `已收录 ${CODEX_ENTRIES.length} 份单位档案`;
 
         current.forEach((def, i) => {
@@ -324,7 +381,6 @@ export class MetaPageUI {
         this._codexDetailDesc.string = def.desc;
         this._codexDetailCombat.string = `应对 / ${def.combat}`;
         this._codexDetailTraits.string = def.traits.map(t => `[ ${t} ]`).join('  ');
-        this._codexDetailEncounter.string = `发现地 / ${def.encounter}`;
         this._codexArtSprite.spriteFrame = null;
         const selectedId = def.id;
         loadArtSprite(def.artKey, art => {

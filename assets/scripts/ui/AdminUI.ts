@@ -15,7 +15,7 @@ import {
 } from 'cc';
 import { styleLabel } from '../core/LabelUtils';
 import { visibleDesignWidth } from '../core/ScreenFit';
-import { applyHexButtonSkin, drawHexPanel, HexButtonSkin, UI_PALETTE, editBoxSupported } from '../core/UIStyle';
+import { applyHexButtonSkin, attachEnableRedraw, drawHexPanel, HexButtonSkin, UI_PALETTE, editBoxSupported } from '../core/UIStyle';
 import { CONFIG_ITEMS, ConfigItemDef, GameConfig } from '../data/GameConfig';
 import { AchievementAdmin } from '../systems/AchievementAdmin';
 import { ACHIEVEMENT_STAT_FIELDS, SaveSystem } from '../systems/SaveSystem';
@@ -84,7 +84,10 @@ class ScrollArea {
         // Mask(GRAPHICS_STENCIL) 在 type 赋值时已在同节点创建内部 Graphics，必须复用；
         // 再 addComponent 会挂上第二个渲染组件（uiComp 冲突 + 渲染管线崩溃）
         const mg = vp.getComponent(Graphics)!;
-        mg.fillColor = Color.WHITE; mg.rect(-w / 2, -h / 2, w, h); mg.fill();
+        const drawMask = () => {
+            mg.clear(); mg.fillColor = Color.WHITE; mg.rect(-w / 2, -h / 2, w, h); mg.fill();
+        };
+        drawMask(); attachEnableRedraw(vp, drawMask);
         this.viewport = vp;
         // 裸 Node 不会自动带 UITransform，滚动定位与内容高度都依赖它
         this.content = new Node('Content'); this.content.setParent(vp);

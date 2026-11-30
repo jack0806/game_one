@@ -246,3 +246,24 @@ test('四章背景全部保持16:9并满足1280×720最低分辨率', () => {
         assert.ok(Math.abs(png.width / png.height - 16 / 9) < 0.01, `${file} 必须保持16:9`);
     }
 });
+
+test('凯尔新握炮动作的普攻与QER释放挂点贴合三方向真实炮口', () => {
+    const { actorClip } = require('../dist/data/ActorAnimationDB');
+    for (const view of ['front', 'side', 'back']) {
+        const png = parsePng(`anim_stylea_hero_kai_${view}.png`, true);
+        for (const action of ['attack', 'skill', 'skill2', 'skill3']) {
+            const clip = actorClip('char_token_kai', view, action);
+            const frame = clip.frames.find(f => f.event === (action === 'attack' ? 'fire' : 'cast'));
+            assert.ok(frame?.muzzle, `${view}/${action} 必须具有释放挂点`);
+            const [mx, my] = frame.muzzle.map(v => Math.round(v * 256));
+            const left = (frame.index % clip.columns) * 256, top = Math.floor(frame.index / clip.columns) * 256;
+            let cyan = 0;
+            for (let y = my - 8; y <= my + 8; y++) for (let x = mx - 8; x <= mx + 2; x++) {
+                const offset = ((top + y) * png.width + left + x) * 4;
+                const [r, g, b, a] = png.pixels.subarray(offset, offset + 4);
+                if (a > 200 && g > 165 && b > 170 && g - r > 90 && b - r > 100) cyan++;
+            }
+            assert.ok(cyan >= 6, `${view}/${action} 炮口附近必须存在青色能量像素，不能沿用旧长炮筒挂点`);
+        }
+    }
+});

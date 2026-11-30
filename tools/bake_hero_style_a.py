@@ -187,24 +187,25 @@ def action_keyposes(hero: str, view: str) -> tuple[Image.Image, ...]:
     sheet = Image.open(ACTION_MASTERS / f"{hero}.png").convert("RGBA")
     cell_w, cell_h = sheet.width // 4, sheet.height // 3
     row = VIEWS.index(view)
+    # 母稿行距并非严格等分；按完整连通体取姿势，避免网格线截断靴底或炮口。
+    pixels = np.asarray(sheet).copy()
+    occupied = (pixels[:, :, 3] > 12).astype(np.uint8)
+    count, labels, stats, centers = cv2.connectedComponentsWithStats(occupied, 8)
     poses = []
     for col in range(4):
-        image = sheet.crop((col * cell_w, row * cell_h,
-                            (col + 1) * cell_w, (row + 1) * cell_h))
-        pixels = np.asarray(image).copy()
-        occupied = (pixels[:, :, 3] > 12).astype(np.uint8)
-        count, labels, stats, _ = cv2.connectedComponentsWithStats(occupied, 8)
-        if count > 1:
-            main = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-            pixels[labels != main] = 0
-            image = Image.fromarray(pixels, "RGBA")
+        candidates = [index for index in range(1, count)
+                      if col * cell_w <= centers[index, 0] < (col + 1) * cell_w
+                      and row * cell_h <= centers[index, 1] < (row + 1) * cell_h]
+        if not candidates:
+            raise ValueError(f"{hero}/{view}/{col} 动作格为空")
+        main = max(candidates, key=lambda index: stats[index, cv2.CC_STAT_AREA])
+        isolated = pixels.copy(); isolated[labels != main] = 0
+        image = Image.fromarray(isolated, "RGBA")
         box = image.getchannel("A").point(lambda a: 255 if a > 12 else 0).getbbox()
         if box is None:
             raise ValueError(f"{hero}/{view}/{col} 动作格为空")
         image = image.crop(box)
-        if hero == "kai" and view == "front" and col < 2:
-            # 生成稿走姿时把右臂炮放到了画面左侧；镜像后与身份基准一致。
-            image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        # 凯尔新稿全部为双手握炮且统一朝右，不再镜像走姿导致持枪换手。
         poses.append(fit(image, (256, 256), (222, 208), (128, 128)))
     return tuple(poses)
 

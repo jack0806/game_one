@@ -3,9 +3,10 @@
 // ============================================================
 // 名称、图像和出现地点取自玩法数据；文案只描述稳定的战斗特征。
 
-import { CHARS } from './CharacterDB';
+import { CHARS, CharDef, SKILL_Q_CD, SKILL_E_CD, splitSkillText } from './CharacterDB';
 import { BOSSES, MINI_BOSSES, TEST_BOSSES, TEST_GRUNTS, UNIT_CATALOG } from './BossDB';
 import { MAPS } from './LevelIndex';
+import { CodexSection, ENEMY_COMBAT_NOTES } from './CodexCombatDB';
 
 export type CodexCategory = 'hero' | 'boss' | 'miniboss' | 'grunt';
 
@@ -20,12 +21,13 @@ export interface CodexEntry {
     color: string;
     traits: string[];
     encounter: string;
+    sections: CodexSection[];
 }
 
 type Note = [subtitle: string, desc: string, combat: string, traits: string[]];
 
 const HERO_NOTES: Record<string, Note> = {
-    kai: ['青能炮击 / 远程火力', '右臂义肢炮是凯尔的主武器，以穿透弹道和范围炮击打开敌群缺口。', '保持射线通路，利用炮击击穿密集目标。', ['炮击', '穿透', '爆发']],
+    kai: ['青能炮击 / 远程火力', '凯尔以双手稳定握持青能炮，用穿透弹道和范围炮击打开敌群缺口。', '保持射线通路，利用炮击击穿密集目标。', ['炮击', '穿透', '爆发']],
     vivian: ['工程部署 / 阵地控制', '薇薇安以飞炮和机械装置组建交叉火力，在持续战斗中扩展阵地。', '提前部署飞炮，让炮口覆盖敌人的必经路线。', ['飞炮', '召唤', '持续输出']],
     reik: ['双斧突进 / 近身压制', '雷克以双斧冲入敌群，靠高风险近战和生命回复维持攻势。', '观察血量与敌群间距，选择冲锋时机。', ['双斧', '近战', '吸血']],
     olia: ['时序装置 / 战场修正', '奥莉亚利用时间能力重排攻防节奏，兼具机动与大范围控制。', '在包围形成前使用时序能力调整站位。', ['时间', '机动', '控制']],
@@ -108,15 +110,44 @@ export const CODEX_ENTRIES: CodexEntry[] = [
     ...CHARS.map((hero): CodexEntry => {
         const [subtitle, desc, combat, traits] = HERO_NOTES[hero.id];
         return { id: hero.id, category: 'hero', name: hero.name, subtitle, desc, combat,
-            artKey: `ui_hero_display_${hero.id}`, color: hero.color, traits, encounter: encounterFor(hero.id, 'hero') };
+            artKey: `ui_hero_display_${hero.id}`, color: hero.color, traits, encounter: encounterFor(hero.id, 'hero'),
+            sections: heroSections(hero, combat) };
     }),
     ...UNIT_CATALOG.map((unit): CodexEntry => {
         const [subtitle, desc, combat, traits] = ENEMY_NOTES[unit.id];
-        return { id: unit.id, category: unit.category, name: unit.label, subtitle, desc, combat,
+        const main = BOSSES.find(x => `boss_${x.id}` === unit.id);
+        return { id: unit.id, category: unit.category, name: main?.label ?? unit.label, subtitle, desc, combat,
             artKey: `ui_unit_display_${unit.id}`, color: enemyColor(unit.id, unit.category),
-            traits, encounter: encounterFor(unit.id, unit.category) };
+            traits, encounter: encounterFor(unit.id, unit.category), sections: enemySections(unit.id, unit.category, combat) };
     }),
 ];
+
+function heroSections(hero: CharDef, combat: string): CodexSection[] {
+    return [
+        { title: '基础属性', text: `生命 ${hero.stats.maxHp}   护甲 ${hero.stats.armor}   移速 ${hero.stats.speed}\n攻击 ${hero.stats.damage}   攻速 ${hero.stats.attackSpeed}/秒   射程 ${hero.attackRange}\n以上为未计入被动、装备和强化的初始配置。` },
+        { title: '被动', text: hero.desc },
+        { title: '普通攻击', text: `${hero.attackType === 'melee' ? '近战攻击' : '远程射击'}，有效范围 ${hero.attackRange}。${combat}` },
+        ...(['q', 'e', 'r'] as const).map(slot => {
+            const [name, text] = splitSkillText(hero.skills[slot]);
+            const cd = slot === 'q' ? hero.qCd ?? SKILL_Q_CD : slot === 'e' ? hero.eCd ?? SKILL_E_CD : hero.ultCd;
+            return { title: `${slot.toUpperCase()} · ${name}  /  基础冷却 ${cd} 秒`, text };
+        }),
+        { title: '操作提示', text: `WASD 移动，鼠标辅助瞄准，Q / E / R 释放技能。${hero.targetedE ? 'E 先进入放置瞄准，移动鼠标选点后点击确认。' : ''}冷却与伤害会随装备、强化和战斗状态变化。` },
+    ];
+}
+
+function enemySections(id: string, category: CodexCategory, combat: string): CodexSection[] {
+    const def = BOSSES.find(x => `boss_${x.id}` === id)
+        ?? TEST_BOSSES.find(x => `boss_${x.kind}` === id)
+        ?? MINI_BOSSES.find(x => x.id === id) ?? TEST_GRUNTS.find(x => x.id === id);
+    const sections: CodexSection[] = [];
+    if (def) sections.push({ title: '基础属性', text: `生命 ${def.maxHp}   攻击 ${def.damage}\n护甲 ${def.armor}   移速 ${def.speed}\n静态配置参考；正式关卡会受章节成长、难度和变异影响。` });
+    sections.push(...(ENEMY_COMBAT_NOTES[id] ?? []).map(([title, text]) => ({ title, text })));
+    if (category === 'boss') sections.push({ title: '阶段与难度', text: '以上列出完整招式。随血量下降，首领可能扩展技能轮转、强化弹幕或进入专属转场；简单难度会削减部分技能。具体以战场预警为准。' });
+    if (category === 'miniboss') sections.push({ title: '半血激怒', text: '首次降至半血后进入激怒，技能冷却缩短；部分单位还会解锁额外行为。支援无人机的治疗与护盾保持固定节奏。' });
+    sections.push({ title: '应对建议', text: combat });
+    return sections;
+}
 
 export function codexByCategory(category: CodexCategory): CodexEntry[] {
     return CODEX_ENTRIES.filter(entry => entry.category === category);

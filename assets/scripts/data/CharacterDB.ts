@@ -60,7 +60,7 @@ export const CHARACTERS: Record<string, CharDef> = {
         id: 'kai',
         name: '炮击手·凯尔', icon: '⚙️', color: '#00ffcc', unlocked: true,
         attackType: 'ranged', attackRange: 550, ultCd: 20,
-        desc: '穿甲义肢炮，子弹额外穿透1个敌人，暴击伤害+5%',
+        desc: '穿甲能量炮，子弹额外穿透1个敌人，暴击伤害+5%',
         skills: {
             q: '高爆射击 — 朝鼠标方向发射高爆弹，伤害×4，命中或落点半径90爆炸',
             e: '弱点狙击 — 引导1.25秒后随机锁定5个敌人必暴击；目标不足5个全弹+25%伤害，单目标逐发+25%（上限100%）',

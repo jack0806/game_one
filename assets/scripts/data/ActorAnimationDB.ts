@@ -1803,6 +1803,27 @@ const STYLE_A_HERO_ACTIONS: ActorAction[] = [
     'idle', 'walk', 'run', 'jump', 'attack', 'hit', 'defeated',
     'skill', 'skill2', 'skill3', 'attackMelee',
 ];
+// 凯尔双手握炮新稿：各动作逐帧标定炮口，不能沿用旧义肢炮的长度或抬臂挂点。
+const KAI_ACTION_MUZZLES: Record<ActorView, Partial<Record<ActorAction, [number, number][]>>> = {
+    front: {
+        attack: [[0.777, 0.461], [0.875, 0.434], [0.852, 0.441], [0.676, 0.418]],
+        skill: [[0.676, 0.418], [0.777, 0.461], [0.754, 0.441], [0.676, 0.418]],
+        skill2: [[0.676, 0.418], [0.777, 0.426], [0.785, 0.445], [0.676, 0.418]],
+        skill3: [[0.676, 0.418], [0.793, 0.428], [0.801, 0.440], [0.676, 0.418]],
+    },
+    side: {
+        attack: [[0.809, 0.461], [0.887, 0.441], [0.867, 0.449], [0.672, 0.408]],
+        skill: [[0.672, 0.408], [0.809, 0.461], [0.840, 0.445], [0.672, 0.408]],
+        skill2: [[0.672, 0.408], [0.797, 0.418], [0.809, 0.424], [0.672, 0.408]],
+        skill3: [[0.672, 0.408], [0.856, 0.422], [0.863, 0.453], [0.672, 0.408]],
+    },
+    back: {
+        attack: [[0.797, 0.426], [0.918, 0.424], [0.898, 0.428], [0.707, 0.398]],
+        skill: [[0.707, 0.398], [0.797, 0.426], [0.879, 0.430], [0.707, 0.398]],
+        skill2: [[0.707, 0.398], [0.852, 0.414], [0.863, 0.418], [0.707, 0.398]],
+        skill3: [[0.707, 0.398], [0.856, 0.418], [0.863, 0.434], [0.707, 0.398]],
+    },
+};
 const HERO_MUZZLE: Record<string, Record<ActorView, [number, number][]>> = {
     kai: {
         front: [[0.81, 0.43], [0.87, 0.44], [0.84, 0.43], [0.81, 0.43]],
@@ -1854,7 +1875,7 @@ for (const id of STYLE_A_HERO_IDS) {
                     pivot: [0.5, 0.56] as [number, number],
                     seconds,
                     muzzle: action === 'attack' || ['skill', 'skill2', 'skill3'].indexOf(action) >= 0
-                        ? HERO_MUZZLE[id]?.[view]?.[column]
+                        ? (id === 'kai' ? KAI_ACTION_MUZZLES[view][action]?.[column] : HERO_MUZZLE[id]?.[view]?.[column])
                         : action === 'attackMelee' ? HERO_MELEE_SOCKET[id]?.[view] : undefined,
                     ...(action === 'attack' && column === 1
                         ? { event: (id === 'reik' || id === 'via' ? 'strike' : 'fire') as 'strike' | 'fire' }

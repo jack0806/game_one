@@ -44,6 +44,7 @@
     "assets/scripts/data/DepotCatalog.ts",
     "assets/scripts/data/LevelIndex.ts",
     "assets/scripts/data/MetaProgressionDB.ts",
+    "assets/scripts/data/CodexCombatDB.ts",
     "assets/scripts/data/WaveData.ts",
     "assets/scripts/data/GameConfig.ts",
     "assets/scripts/systems/AchievementAdmin.ts",
@@ -64,6 +65,7 @@
     "assets/scripts/core/CombatVfx.ts",
     "assets/scripts/core/CombatCollision.ts",
     "assets/scripts/data/CombatArtDB.ts",
-    "assets/scripts/ui/TutorialState.ts"
+    "assets/scripts/ui/TutorialState.ts",
+    "assets/scripts/ui/CodexDetailView.ts"
   ]
 }
