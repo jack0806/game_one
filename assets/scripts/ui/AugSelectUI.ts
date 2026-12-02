@@ -1,17 +1,17 @@
 import {
-    _decorator, BlockInputEvents, Component, Node, Label, Graphics, Sprite,
+    _decorator, Component, Node, Label, Graphics, Sprite,
     Color, Vec3, UITransform, HorizontalTextAlignment, VerticalTextAlignment
 } from 'cc';
 import { AugDef } from '../data/AugmentDB';
 import { RARITY_COLOR, RARITY_LABEL } from '../core/Constants';
 import { AugmentCardFx, drawAugmentCardFace } from './AugmentCardFx';
 import { styleLabel } from '../core/LabelUtils';
-import { depotDropArt } from '../core/DepotStyle';
 import { applyArtSprite } from '../core/SpriteUtils';
-import { applyHexButtonSkin, attachEnableRedraw, drawHexPanel, HexButtonSkin,
-    keyboardFocusTarget, registerKeyboardFocus, registerKeyboardModalScope,
-    UI_PALETTE } from '../core/UIStyle';
+import { applyHexButtonSkin, attachEnableRedraw, HexButtonSkin,
+    keyboardFocusTarget, registerKeyboardFocus,
+    AUGMENT_SHOP_PALETTE as SHOP } from '../core/UIStyle';
 import { visibleDesignWidth } from '../core/ScreenFit';
+import { OwnedAugmentBar } from './OwnedAugmentBar';
 
 const { ccclass } = _decorator;
 
@@ -33,17 +33,6 @@ interface CardSlot {
     pinLabel:    Label;
 }
 
-interface ChipSlot {
-    root:  Node;
-    g:          Graphics;
-    label: Label;
-    /** 右缘内嵌「卖 N」按钮：唯一的卖出入口（点击弹确认框，不直接卖）。 */
-    sellBtn:  Node;
-    sellSkin: HexButtonSkin;
-    sellLabel: Label;
-    id:    string;
-}
-
 /** 商店上下文： GameManager 提供（金币/购买/固定/刷新/卖出/继续）。 */
 export interface AugShopCtx {
     gold(): number;
@@ -59,6 +48,8 @@ export interface AugShopCtx {
     freeRefreshes?: () => number;
     refresh(): AugDef[] | null;
     owned(): AugDef[];
+    /** 与实际退款共用管理器计价，包含该份强化历次升级的实付。 */
+    sellValue?(inst: AugDef): number;
     sell(inst: AugDef): boolean;
     /** 当前波次三档稀有度的出现概率（百分比，和为 100）。 */
     odds(): { silver: number; gold: number; prismatic: number };
@@ -78,14 +69,7 @@ export interface AugShopCtx {
 @ccclass('AugSelectUI')
 export class AugSelectUI extends Component {
     private _cards:    CardSlot[] = [];
-    private _chips:    ChipSlot[] = [];
-    private _chipRoot!: Node;
-    private _chipPager!: Node;
-    private _chipPageLabel!: Label;
-    private _chipPrevSkin!: HexButtonSkin;
-    private _chipNextSkin!: HexButtonSkin;
-    private _chipPage = 0;
-    private _ownedLbl!: Label;
+    private _ownedBar?: OwnedAugmentBar;
     private _goldLbl!: Label;
     private _oddsLbl!: Label;
     private _refreshLbl!: Label;
@@ -94,13 +78,6 @@ export class AugSelectUI extends Component {
     private _bought:   Set<string> = new Set();
     /** 固定中的强化 id：本页刷新不被替换，且跨波次保留（show 时从 ctx 恢复）。 */
     private _pinned:   Set<string> = new Set();
-    /** 卖出确认弹窗当前目标海克斯 id（空串=弹窗关闭）。 */
-    private _confirmId = '';
-    private _confirmNode?: Node;
-    private _confirmName?: Label;
-    /** 2026-10-30 新增：卖出确认弹窗里的技能详情（当前档位完整描述，卖出前可再看一眼效果）。 */
-    private _confirmDesc?: Label;
-    private _confirmRefund?: Label;
     private _ctx?:     AugShopCtx;
     private _dimNode!: Node;
     private _drawDim!: () => void;
@@ -114,9 +91,9 @@ export class AugSelectUI extends Component {
     onButtonSfx?: () => void;
     onPickSfx?: () => void;
 
-    private readonly CARD_W = 272;
-    private readonly CARD_H = 360;
-    private readonly GAP    = 34;
+    private readonly CARD_W = 380;
+    private readonly CARD_H = 348;
+    private readonly GAP    = 26;
 
     onLoad() {
         this._buildDimmer();
@@ -126,9 +103,7 @@ export class AugSelectUI extends Component {
         this._shatterRoot = new Node('ShatterFx');
         this._shatterRoot.setParent(this.node);
         this._buildActionRow();
-        this._buildOwnedStrip();
-        // 卖出确认弹窗最后创建，保证压在持有标签/商品卡之上
-        this._buildSellConfirm();
+        this._ownedBar = new OwnedAugmentBar(this.node, () => this._populate(), () => this.onButtonSfx?.());
         this.node.active = false;
     }
 
@@ -141,8 +116,7 @@ export class AugSelectUI extends Component {
         this._bought  = new Set();
         // 固定状态跨波次保留：从管理器恢复"已固定"回显与刷新保留逻辑
         this._pinned  = new Set(ctx.pinnedIds());
-        this._chipPage = 0;
-        this._closeConfirm();
+        this._ownedBar?.show(ctx);
         // 开局战备包模式：标题后缀亮出、按钮为「开始战斗」（随时结束战备期）；
         // 普通波清空无后缀、按钮为「继续战斗」
         if (this._titleSuffix) this._titleSuffix.node.active = starter;
@@ -156,19 +130,18 @@ export class AugSelectUI extends Component {
         this._populate();
     }
 
-    hide() { this._clearShatter(); this.node.active = false; }
+    hide() { this._clearShatter(); this._ownedBar?.hide(); this.node.active = false; }
 
-    onDisable() { this._clearShatter(); }
+    onDisable() { this._clearShatter(); this._ownedBar?.hide(); }
     onDestroy() { this._clearShatter(); }
+
+    handleEscape(): boolean { return this._ownedBar?.handleEscape() ?? false; }
 
     fitToVisible(): void {
         if (!this._dimNode) return;
         this._dimNode.getComponent(UITransform)!.setContentSize(visibleDesignWidth(), 720);
         this._drawDim();
-        // 卖出确认弹窗的遮罩热区跟随可见宽度（超售弹窗激活时 attachEnableRedraw 重画）
-        if (this._confirmNode) {
-            this._confirmNode.getComponent(UITransform)!.setContentSize(visibleDesignWidth(), 720);
-        }
+        this._ownedBar?.fitToVisible();
     }
 
     // ── builders ──────────────────────────────────────────────
@@ -182,7 +155,7 @@ export class AugSelectUI extends Component {
         // 压花的商品图标干扰(见用户反馈"移到上面 为不透明模式")。
         const draw = () => {
             g.clear();
-            g.fillColor = UI_PALETTE.deep;
+            g.fillColor = SHOP.background;
             const width = visibleDesignWidth();
             g.fillRect(-width / 2, -360, width, 720);
         };
@@ -195,45 +168,54 @@ export class AugSelectUI extends Component {
 
     private _buildTitle() {
         const n = new Node('Title'); n.setParent(this.node);
-        n.setPosition(new Vec3(-60, 312, 0));
-        n.addComponent(UITransform).setContentSize(520, 42);
+        n.setPosition(new Vec3(-492, 310, 0));
+        n.addComponent(UITransform).setContentSize(208, 40);
         const lbl = n.addComponent(Label);
         lbl.string = '海克斯强化';
         lbl.fontSize = 26;
-        lbl.color = UI_PALETTE.text;
-        styleLabel(lbl);
+        lbl.lineHeight = 34;
+        lbl.overflow = Label.Overflow.SHRINK;
+        lbl.color = SHOP.text;
+        lbl.horizontalAlign = HorizontalTextAlignment.LEFT;
+        styleLabel(lbl, { outline: false });
 
         // 标题后缀：开局战备包模式下显示（show 时切换显隐）
         const suffix = new Node('TitleSuffix'); suffix.setParent(this.node);
-        suffix.setPosition(new Vec3(288, 312, 0));
-        suffix.addComponent(UITransform).setContentSize(240, 42);
+        suffix.setPosition(new Vec3(-210, 282, 0));
+        suffix.addComponent(UITransform).setContentSize(280, 22);
         const slbl = suffix.addComponent(Label);
         slbl.string = '· 开局战备包';
-        slbl.fontSize = 20;
-        slbl.color = new Color(255, 214, 90, 255);
+        slbl.fontSize = 13;
+        slbl.lineHeight = 18;
+        slbl.overflow = Label.Overflow.SHRINK;
+        slbl.color = SHOP.gold;
         slbl.horizontalAlign = HorizontalTextAlignment.LEFT;
         styleLabel(slbl, { outline: false });
         suffix.active = false;
         this._titleSuffix = slbl;
 
         const g = new Node('Gold'); g.setParent(this.node);
-        g.setPosition(new Vec3(430, 312, 0));
+        g.setPosition(new Vec3(486, 310, 0));
         g.addComponent(UITransform).setContentSize(220, 36);
         this._goldLbl = g.addComponent(Label);
         this._goldLbl.fontSize = 22;
-        this._goldLbl.color = new Color(255, 210, 50, 255);
+        this._goldLbl.lineHeight = 28;
+        this._goldLbl.overflow = Label.Overflow.SHRINK;
+        this._goldLbl.color = SHOP.gold;
         this._goldLbl.horizontalAlign = HorizontalTextAlignment.RIGHT;
-        styleLabel(this._goldLbl);
-        depotDropArt(g, 'gold', -100, 0, 30);
+        styleLabel(this._goldLbl, { outline: false });
 
         // 海克斯强度标注：三档稀有度本波出现率（与 rollOptions 权重同源）
         const oN = new Node('Odds'); oN.setParent(this.node);
-        oN.setPosition(new Vec3(0, 278, 0));
-        oN.addComponent(UITransform).setContentSize(900, 24);
+        oN.setPosition(new Vec3(-128, 310, 0));
+        oN.addComponent(UITransform).setContentSize(480, 24);
         this._oddsLbl = oN.addComponent(Label);
-        this._oddsLbl.fontSize = 15;
-        this._oddsLbl.color = new Color(168, 186, 204, 255);
-        styleLabel(this._oddsLbl);
+        this._oddsLbl.fontSize = 13;
+        this._oddsLbl.lineHeight = 18;
+        this._oddsLbl.overflow = Label.Overflow.SHRINK;
+        this._oddsLbl.color = SHOP.muted;
+        this._oddsLbl.horizontalAlign = HorizontalTextAlignment.LEFT;
+        styleLabel(this._oddsLbl, { outline: false, bold: false });
     }
 
     private _buildCards() {
@@ -247,17 +229,11 @@ export class AugSelectUI extends Component {
     private _mkCard(idx: number, cx: number): CardSlot {
         // 卡牌解体后只保留终端回执，避免完整的“已售出”卡面削弱碎裂感。
         const receipt = new Node(`Receipt${idx}`); receipt.setParent(this.node);
-        receipt.setPosition(new Vec3(cx, 76, 0));
+        receipt.setPosition(new Vec3(cx, 50, 0));
         const receiptG = receipt.addComponent(Graphics);
         const drawReceipt = () => {
             receiptG.clear();
-            receiptG.strokeColor = new Color(96, 139, 158, 95); receiptG.lineWidth = 1.5;
-            for (const side of [-1, 1]) {
-                receiptG.moveTo(side * 76, 18); receiptG.lineTo(side * 86, 18);
-                receiptG.lineTo(side * 86, -18); receiptG.lineTo(side * 76, -18);
-            }
-            receiptG.stroke();
-            receiptG.strokeColor = new Color(103, 215, 205, 160); receiptG.lineWidth = 2;
+            receiptG.strokeColor = SHOP.gold; receiptG.lineWidth = 2;
             receiptG.moveTo(-48, 0); receiptG.lineTo(-43, -5); receiptG.lineTo(-34, 6); receiptG.stroke();
         };
         drawReceipt(); attachEnableRedraw(receipt, drawReceipt);
@@ -270,65 +246,77 @@ export class AugSelectUI extends Component {
         styleLabel(receiptLabel, { outline: false });
         receipt.active = false;
         const root = new Node(`Card${idx}`); root.setParent(this.node);
-        root.setPosition(new Vec3(cx, 40, 0));
+        root.setPosition(new Vec3(cx, 50, 0));
         root.addComponent(UITransform).setContentSize(this.CARD_W, this.CARD_H);
 
         // background graphics
         const bgN = new Node('Bg'); bgN.setParent(root);
         const bg  = bgN.addComponent(Graphics);
 
-        // rarity line
+        // 稀有度是卡面角落的文字标识，不再铺设彩色顶条。
         const rN = new Node('Rar'); rN.setParent(root);
-        rN.setPosition(new Vec3(0, this.CARD_H / 2 - 18, 0));
-        rN.addComponent(UITransform).setContentSize(this.CARD_W - 16, 22);
+        rN.setPosition(new Vec3(-126, -138, 0));
+        rN.addComponent(UITransform).setContentSize(80, 28);
         const rarityLabel = rN.addComponent(Label);
-        rarityLabel.fontSize = 14;
+        rarityLabel.fontSize = 12;
+        rarityLabel.overflow = Label.Overflow.SHRINK;
         rarityLabel.lineHeight = 18;
-        styleLabel(rarityLabel);
+        rarityLabel.horizontalAlign = HorizontalTextAlignment.LEFT;
+        styleLabel(rarityLabel, { outline: false, bold: false });
 
         // 档位（银/金/彩即 Lv.1/2/3）—— 纯文本与说明文字同字体，星形符号在部分字体下描边发虚
         const tN = new Node('Tier'); tN.setParent(root);
-        tN.setPosition(new Vec3(0, this.CARD_H / 2 - 40, 0));
-        tN.addComponent(UITransform).setContentSize(this.CARD_W - 16, 24);
+        tN.setPosition(new Vec3(54, 78, 0));
+        tN.addComponent(UITransform).setContentSize(212, 30);
         const tierLabel = tN.addComponent(Label);
-        tierLabel.fontSize = 18; tierLabel.color = new Color(255, 206, 96, 255);
-        styleLabel(tierLabel);
+        tierLabel.fontSize = 12; tierLabel.color = SHOP.cardMuted;
+        tierLabel.lineHeight = 18;
+        tierLabel.overflow = Label.Overflow.SHRINK;
+        tierLabel.horizontalAlign = HorizontalTextAlignment.LEFT;
+        styleLabel(tierLabel, { outline: false, bold: false });
 
         // name
         const nN = new Node('Name'); nN.setParent(root);
-        nN.setPosition(new Vec3(0, this.CARD_H / 2 - 70, 0));
-        nN.addComponent(UITransform).setContentSize(this.CARD_W - 16, 32);
+        nN.setPosition(new Vec3(54, 116, 0));
+        nN.addComponent(UITransform).setContentSize(212, 40);
         const nameLabel = nN.addComponent(Label);
-        nameLabel.fontSize = 20; nameLabel.color = new Color(252, 252, 252, 255);
-        styleLabel(nameLabel);
+        nameLabel.fontSize = 24; nameLabel.color = SHOP.ink;
+        nameLabel.lineHeight = 32;
+        nameLabel.overflow = Label.Overflow.SHRINK;
+        nameLabel.horizontalAlign = HorizontalTextAlignment.LEFT;
+        styleLabel(nameLabel, { outline: false });
 
         // 词条图标承担卡片的第一视觉焦点。
         const iN = new Node('Icon'); iN.setParent(root);
-        iN.setPosition(new Vec3(0, 36, 0));
-        iN.addComponent(UITransform).setContentSize(72, 72);
+        iN.setPosition(new Vec3(-118, 104, 0));
+        iN.addComponent(UITransform).setContentSize(88, 88);
         const iconSprite = iN.addComponent(Sprite);
         iconSprite.sizeMode = Sprite.SizeMode.CUSTOM;
 
         // desc (word-wrap)
         const dN = new Node('Desc'); dN.setParent(root);
-        dN.setPosition(new Vec3(0, -70, 0));
-        dN.addComponent(UITransform).setContentSize(this.CARD_W - 34, 140);
+        dN.setPosition(new Vec3(0, -34, 0));
+        dN.addComponent(UITransform).setContentSize(this.CARD_W - 48, 148);
         const descLabel = dN.addComponent(Label);
-        descLabel.fontSize = 14;
-        descLabel.lineHeight = 18;
-        descLabel.color = new Color(228, 232, 240, 255);
+        descLabel.fontSize = 15;
+        descLabel.lineHeight = 22;
+        descLabel.color = SHOP.ink;
+        descLabel.horizontalAlign = HorizontalTextAlignment.LEFT;
+        descLabel.verticalAlign = VerticalTextAlignment.TOP;
         descLabel.overflow = Label.Overflow.SHRINK;
         descLabel.enableWrapText = true;
-        styleLabel(descLabel);
+        styleLabel(descLabel, { outline: false, bold: false });
 
         // 售价
         const pN = new Node('Price'); pN.setParent(root);
-        pN.setPosition(new Vec3(0, -160, 0));
-        pN.addComponent(UITransform).setContentSize(this.CARD_W - 30, 30);
+        pN.setPosition(new Vec3(this.CARD_W / 2 - 95, -this.CARD_H / 2 + 38, 0));
+        pN.addComponent(UITransform).setContentSize(138, 36);
         const priceLabel = pN.addComponent(Label);
-        priceLabel.fontSize = 18;
-        priceLabel.color = new Color(255, 214, 64, 255);
-        styleLabel(priceLabel);
+        priceLabel.fontSize = 14;
+        priceLabel.lineHeight = 20;
+        priceLabel.overflow = Label.Overflow.SHRINK;
+        priceLabel.color = SHOP.text;
+        styleLabel(priceLabel, { outline: false });
 
         root.on(Node.EventType.TOUCH_END, () => this._buy(idx), this);
         // 点击热区始终与卡片尺寸一致，悬停由描边反馈。
@@ -342,15 +330,18 @@ export class AugSelectUI extends Component {
         // 固定页签：贴在卡片左上角边框外，避免与稀有度/档位文字争位。
         // 命中后必须阻断冒泡——否则同一触摸会先固定再触发整卡购买。
         const pinBtn = new Node('PinBtn'); pinBtn.setParent(root);
-        pinBtn.setPosition(new Vec3(-this.CARD_W / 2 + 48, this.CARD_H / 2 + 15, 0));
+        // 独立操作行与卡面保留 16px 净距，避免按钮底边贴住卡面顶边。
+        pinBtn.setPosition(new Vec3(-this.CARD_W / 2 + 48, this.CARD_H / 2 + 30, 0));
         pinBtn.addComponent(UITransform).setContentSize(92, 28);
-        const pinSkin = applyHexButtonSkin(pinBtn, 92, 28, new Color(110, 92, 40, 255));
+        const pinSkin = applyHexButtonSkin(pinBtn, 92, 28, SHOP.button, false, { flat: true });
         const pl = new Node('L'); pl.setParent(pinBtn);
         pl.addComponent(UITransform).setContentSize(88, 28);
         const pinLabel = pl.addComponent(Label);
         pinLabel.fontSize = 13;
-        pinLabel.color = new Color(240, 236, 220, 255);
-        styleLabel(pinLabel);
+        pinLabel.lineHeight = 18;
+        pinLabel.overflow = Label.Overflow.SHRINK;
+        pinLabel.color = SHOP.text;
+        styleLabel(pinLabel, { outline: false, bold: false });
         pinBtn.on(Node.EventType.TOUCH_END, (ev: any) => {
             ev.propagationStopped = true;
             this._togglePin(idx);
@@ -363,12 +354,14 @@ export class AugSelectUI extends Component {
         // 显示本卡稀有度在本波的出现概率（文案由 _populate 按稀有度从
         // ctx.odds() 回填，随刷新/波次实时变化）。
         const oddsN = new Node('OddsTag'); oddsN.setParent(root);
-        oddsN.setPosition(new Vec3(this.CARD_W / 2 - 56, this.CARD_H / 2 + 15, 0));
+        oddsN.setPosition(new Vec3(this.CARD_W / 2 - 56, this.CARD_H / 2 + 30, 0));
         oddsN.addComponent(UITransform).setContentSize(110, 28);
         const oddsLbl = oddsN.addComponent(Label);
         oddsLbl.fontSize = 13;
-        oddsLbl.color = new Color(255, 214, 90, 255);
-        styleLabel(oddsLbl);
+        oddsLbl.lineHeight = 18;
+        oddsLbl.overflow = Label.Overflow.SHRINK;
+        oddsLbl.color = SHOP.muted;
+        styleLabel(oddsLbl, { outline: false, bold: false });
 
         return { root, receipt, bg, iconSprite, tierLabel, nameLabel, descLabel, rarityLabel, priceLabel,
                  odds: oddsLbl, pinBtn, pinSkin, pinLabel };
@@ -377,123 +370,50 @@ export class AugSelectUI extends Component {
     /** 刷新 / 跳过 按钮。 */
     private _buildActionRow() {
         const refresh = new Node('RefreshBtn'); refresh.setParent(this.node);
-        refresh.setPosition(new Vec3(-170, -178, 0));
-        refresh.addComponent(UITransform).setContentSize(230, 44);
-        this._refreshSkin = applyHexButtonSkin(refresh, 230, 44, new Color(42, 108, 128, 255));
+        refresh.setPosition(new Vec3(-530, -164, 0));
+        refresh.addComponent(UITransform).setContentSize(132, 38);
+        this._refreshSkin = applyHexButtonSkin(refresh, 132, 38, SHOP.button, false, { flat: true });
         const rl = new Node('L'); rl.setParent(refresh);
-        rl.addComponent(UITransform).setContentSize(226, 44);
+        rl.addComponent(UITransform).setContentSize(128, 36);
         this._refreshLbl = rl.addComponent(Label);
-        this._refreshLbl.fontSize = 17;
-        this._refreshLbl.color = new Color(235, 246, 250, 255);
-        styleLabel(this._refreshLbl);
+        this._refreshLbl.fontSize = 14;
+        this._refreshLbl.lineHeight = 20;
+        this._refreshLbl.overflow = Label.Overflow.SHRINK;
+        this._refreshLbl.color = SHOP.text;
+        styleLabel(this._refreshLbl, { outline: false });
         refresh.on(Node.EventType.TOUCH_END, () => this._refresh(), this);
 
+        const hint = new Node('PinHint'); hint.setParent(this.node);
+        hint.setPosition(new Vec3(-282, -164, 0));
+        hint.addComponent(UITransform).setContentSize(320, 30);
+        const hintLabel = hint.addComponent(Label);
+        hintLabel.string = '已固定的强化会保留至下一波'; hintLabel.fontSize = 12;
+        hintLabel.lineHeight = 18;
+        hintLabel.overflow = Label.Overflow.SHRINK;
+        hintLabel.color = SHOP.muted; hintLabel.horizontalAlign = HorizontalTextAlignment.LEFT;
+        styleLabel(hintLabel, { outline: false, bold: false });
+
         const skip = new Node('SkipBtn'); skip.setParent(this.node);
-        skip.setPosition(new Vec3(170, -178, 0));
-        skip.addComponent(UITransform).setContentSize(230, 44);
-        applyHexButtonSkin(skip, 230, 44, new Color(70, 110, 80, 255));
+        skip.setPosition(new Vec3(530, -164, 0));
+        skip.addComponent(UITransform).setContentSize(132, 38);
+        applyHexButtonSkin(skip, 132, 38, SHOP.action, false, { flat: true });
         const sl = new Node('L'); sl.setParent(skip);
-        sl.addComponent(UITransform).setContentSize(226, 44);
+        sl.addComponent(UITransform).setContentSize(128, 36);
         const skl = sl.addComponent(Label);
-        skl.string = '继续战斗'; skl.fontSize = 17;
-        skl.color = new Color(235, 246, 250, 255);
-        styleLabel(skl);
+        skl.string = '继续战斗'; skl.fontSize = 14;
+        skl.lineHeight = 20;
+        skl.overflow = Label.Overflow.SHRINK;
+        skl.color = SHOP.ink;
+        styleLabel(skl, { outline: false });
         this._continueLbl = skl;
         skip.on(Node.EventType.TOUCH_END, () => this._skip(), this);
-    }
-
-    /** 底部：已持有海克斯（技能 5 格 + 功能双行展示，功能性海克斯不占技能格）。 */
-    private _buildOwnedStrip() {
-        this._chipRoot = new Node('OwnedStrip'); this._chipRoot.setParent(this.node);
-        this._chipRoot.setPosition(new Vec3(0, -284, 0));
-
-        const oN = new Node('OwnedLbl'); oN.setParent(this._chipRoot);
-        oN.setPosition(new Vec3(-486, 58, 0));
-        oN.addComponent(UITransform).setContentSize(300, 26);
-        this._ownedLbl = oN.addComponent(Label);
-        this._ownedLbl.fontSize = 15;
-        this._ownedLbl.color = new Color(170, 190, 208, 255);
-        this._ownedLbl.horizontalAlign = HorizontalTextAlignment.LEFT;
-        styleLabel(this._ownedLbl);
-
-        const hint = new Node('Hint'); hint.setParent(this._chipRoot);
-        hint.setPosition(new Vec3(345, 58, 0));
-        hint.addComponent(UITransform).setContentSize(570, 26);
-        const hl = hint.addComponent(Label);
-        hl.string = '点「卖」按钮并确认后回收 75% 购价 · 功能海克斯不占技能格';
-        hl.fontSize = 14;
-        hl.lineHeight = 18;
-        hl.color = new Color(174, 194, 211, 245);
-        styleLabel(hl);
-
-        // 双行 × 5 = 10 格；功能性海克斯可无限叠加，超出一页时翻页查看。
-        // 每格右缘内嵌「卖 N」按钮（N=回收额）：卖出只走按钮+确认弹窗，
-        // 标签本体不再绑定任何卖出行为（防连点误卖）。
-        for (let i = 0; i < 10; i++) {
-            const col = i % 5, row = Math.floor(i / 5);
-            const chip = new Node(`Chip${i}`); chip.setParent(this._chipRoot);
-            chip.setPosition(new Vec3(-392 + col * 196, row === 0 ? 12 : -40, 0));
-            chip.addComponent(UITransform).setContentSize(188, 44);
-            const g = chip.addComponent(Graphics);
-            const ln = new Node('L'); ln.setParent(chip);
-            ln.setPosition(new Vec3(-33, 0, 0));
-            ln.addComponent(UITransform).setContentSize(118, 40);
-            const label = ln.addComponent(Label);
-            label.fontSize = 13;
-            label.color = new Color(228, 236, 244, 255);
-            styleLabel(label);
-            const sellBtn = new Node('SellBtn'); sellBtn.setParent(chip);
-            sellBtn.setPosition(new Vec3(66, 0, 0));
-            sellBtn.addComponent(UITransform).setContentSize(52, 36);
-            const sellSkin = applyHexButtonSkin(sellBtn, 52, 36, new Color(128, 56, 46, 255));
-            const sl = new Node('L'); sl.setParent(sellBtn);
-            sl.addComponent(UITransform).setContentSize(48, 36);
-            const sellLabel = sl.addComponent(Label);
-            sellLabel.fontSize = 13;
-            sellLabel.color = new Color(244, 214, 200, 255);
-            styleLabel(sellLabel);
-            sellBtn.on(Node.EventType.TOUCH_END, () => this._requestSell(i), this);
-            registerKeyboardFocus(sellBtn, 52, 36);
-            chip.active = false;
-            this._chips.push({ root: chip, g, label, sellBtn, sellSkin, sellLabel, id: '' });
-        }
-
-        const pager = new Node('OwnedPager'); pager.setParent(this._chipRoot);
-        this._chipPager = pager;
-        const pageNode = new Node('Page'); pageNode.setParent(pager);
-        pageNode.setPosition(new Vec3(-110, 58, 0));
-        pageNode.addComponent(UITransform).setContentSize(150, 26);
-        this._chipPageLabel = pageNode.addComponent(Label);
-        this._chipPageLabel.fontSize = 14;
-        this._chipPageLabel.lineHeight = 18;
-        this._chipPageLabel.color = UI_PALETTE.text;
-        styleLabel(this._chipPageLabel);
-        const makePageButton = (name: string, labelText: string, x: number, step: number): HexButtonSkin => {
-            const button = new Node(name); button.setParent(pager);
-            button.setPosition(new Vec3(x, -14, 0));
-            button.addComponent(UITransform).setContentSize(72, 40);
-            const skin = applyHexButtonSkin(button, 72, 40, UI_PALETTE.cyan);
-            const textNode = new Node('Label'); textNode.setParent(button);
-            textNode.addComponent(UITransform).setContentSize(68, 30);
-            const label = textNode.addComponent(Label);
-            label.string = labelText;
-            label.fontSize = 14;
-            label.lineHeight = 18;
-            label.color = UI_PALETTE.text;
-            styleLabel(label);
-            button.on(Node.EventType.TOUCH_END, () => this._changeChipPage(step), this);
-            return skin;
-        };
-        this._chipPrevSkin = makePageButton('Prev', '上一页', -545, -1);
-        this._chipNextSkin = makePageButton('Next', '下一页', 545, 1);
-        pager.active = false;
     }
 
     // ── 交互 ──────────────────────────────────────────────────
 
     private _populate() {
         const gold = this._ctx?.gold() ?? 0;
-        this._goldLbl.string = `金币 ${gold}`;
+        this._goldLbl.string = `金币 ${gold.toLocaleString()}`;
         // 本波三档出现率（顶部总览 + 每张卡左上角的稀有度徽标共用）
         const odds = this._ctx?.odds();
 
@@ -515,7 +435,7 @@ export class AugSelectUI extends Component {
         this._refreshLbl.string = freeRefresh ? `免费刷新（剩 ${freeLeft}）`
             : canRefresh ? `刷新 ${refreshCost} 金币` : `刷新需 ${refreshCost} 金币`;
         this._refreshSkin.setDisabled(!canRefresh);
-        this._refreshLbl.color = canRefresh ? UI_PALETTE.text : UI_PALETTE.muted;
+        this._refreshLbl.color = canRefresh ? SHOP.text : SHOP.muted;
         if (odds) {
             this._oddsLbl.string =
                 `本波出现率   银色 ${odds.silver}%   ·   金色 ${odds.gold}%   ·   彩色 ${odds.prismatic}%`;
@@ -532,14 +452,15 @@ export class AugSelectUI extends Component {
         const price = aug._price ?? 0;
         const afford = gold >= price;
         c.rarityLabel.string = (RARITY_LABEL[aug.rarity] ?? aug.rarity) + (aug.oneShot ? ' · 一次性' : '');
-        c.rarityLabel.color  = col;
+        c.rarityLabel.color = aug.rarity === 'prismatic' ? new Color(119, 83, 106, 255) : SHOP.cardMuted;
         const lvl = aug.level ?? 1;
-        c.tierLabel.string = aug.oneShot ? '一次性' : `Lv.${lvl}`;
-        if ((aug as any)._isUpgrade) c.tierLabel.string = `升级至 Lv.${lvl}`;
+        const category = aug.category === '功能' ? '功能强化 · 不占格' : `${aug.category}强化`;
+        c.tierLabel.string = `${category} · ${aug.oneShot ? '一次性' : `Lv.${lvl}`}`;
+        if ((aug as any)._isUpgrade) c.tierLabel.string = `${category} · 升级至 Lv.${lvl}`;
         c.nameLabel.string = aug.name;
         c.descLabel.string = aug.desc ?? '';
-        c.priceLabel.string = afford ? `购买 ${price} 金币` : `金币不足 · ${price}`;
-        c.priceLabel.color  = afford ? new Color(255, 210, 50, 255) : new Color(255, 96, 96, 255);
+        c.priceLabel.string = afford ? `${price} 金币  购入` : `金币不足 · ${price}`;
+        c.priceLabel.color = afford ? SHOP.text : new Color(246, 181, 165, 255);
         c.iconSprite.color  = Color.WHITE;
         applyArtSprite(c.iconSprite, `ui_icon_${aug.icon}`);
         // 右上角出现率徽标：本卡稀有度在本波的出现概率（随刷新/波次实时变化）
@@ -553,52 +474,12 @@ export class AugSelectUI extends Component {
         // 固定页签：已固定金色调；固定过的卡片售价已含一次性 +5% 附加费
         const pinned = this._pinned.has(aug.id);
         c.pinLabel.string = pinned ? '已固定' : '固定 +5%';
-        c.pinSkin.setAccent(pinned ? new Color(176, 138, 44, 255) : new Color(110, 92, 40, 255));
+        c.pinSkin.setAccent(pinned ? SHOP.action : SHOP.button);
+        c.pinLabel.color = pinned ? SHOP.ink : SHOP.text;
         c.pinBtn.active = true;
     }
 
-    private _refreshChips() {
-        const owned = this._ctx?.owned() ?? [];
-        // 功能性海克斯不占技能格：计数分开显示，标签加 [功] 前缀区分
-        // 格上限跟随兑换台「战术扩容」（5 或 6），与 AugmentManager.maxSlots 同源
-        const funcCount = owned.filter(o => o.category === '功能').length;
-        const slotCap = this._ctx?.slotCap?.() ?? 5;
-        this._ownedLbl.string = `技能 ${owned.length - funcCount}/${slotCap} 格   ·   功能 ${funcCount}（不占格）`;
-        const pages = Math.max(1, Math.ceil(owned.length / this._chips.length));
-        this._chipPage = Math.min(this._chipPage, pages - 1);
-        this._chipPager.active = pages > 1;
-        this._chipPageLabel.string = `${this._chipPage + 1} / ${pages}`;
-        this._chipPrevSkin.setDisabled(this._chipPage === 0);
-        this._chipNextSkin.setDisabled(this._chipPage >= pages - 1);
-        for (let i = 0; i < this._chips.length; i++) {
-            const chip = this._chips[i];
-            const inst = owned[this._chipPage * this._chips.length + i];
-            if (!inst) { chip.root.active = false; chip.id = ''; continue; }
-            chip.root.active = true;
-            chip.id = inst.id;
-            const tag = inst.category === '功能' ? '[功] ' : '';
-            chip.label.string = `${tag}${inst.name} Lv${inst.level ?? 1}`;
-            // 卖出按钮直接标注回收额（75% 购价），点按后弹确认窗
-            chip.sellLabel.string = `卖 ${Math.round((inst.paid ?? 0) * 0.75)}`;
-            const hex = RARITY_COLOR[inst.rarity] ?? '#888888';
-            const col = Color.fromHEX(new Color(), hex);
-            chip.g.clear();
-            chip.g.fillColor = new Color(14, 20, 30, 245);
-            chip.g.fillRect(-92, -22, 188, 44);
-            chip.g.strokeColor = new Color(col.r, col.g, col.b, 150);
-            chip.g.lineWidth = 1.5;
-            chip.g.rect(-92, -22, 188, 44);
-            chip.g.stroke();
-        }
-    }
-
-    private _changeChipPage(step: number): void {
-        const pages = Math.max(1, Math.ceil((this._ctx?.owned().length ?? 0) / this._chips.length));
-        const next = Math.max(0, Math.min(pages - 1, this._chipPage + step));
-        if (next === this._chipPage) return;
-        this._chipPage = next;
-        this._refreshChips();
-    }
+    private _refreshChips() { this._ownedBar?.refresh(); }
 
     private _buy(idx: number) {
         const aug = this._options[idx];
@@ -705,111 +586,6 @@ export class AugSelectUI extends Component {
         }
         this.onButtonSfx?.();
         this._populate();
-    }
-
-    // ── 卖出确认弹窗 ──────────────────────────────────────────
-
-    /** 构建模态确认弹窗（onLoad 末尾调用，层级压过持有标签与商品卡）。 */
-    private _buildSellConfirm() {
-        const n = new Node('SellConfirm'); n.setParent(this.node);
-        n.addComponent(UITransform).setContentSize(visibleDesignWidth(), 720);
-        n.addComponent(BlockInputEvents);
-        const g = n.addComponent(Graphics);
-        const draw = () => {
-            const width = visibleDesignWidth();
-            g.clear();
-            g.fillColor = new Color(4, 8, 15, 210);
-            g.fillRect(-width / 2, -360, width, 720);
-            // 2026-10-30 改动点：面板 300→340 加高，为技能详情区腾位（下方整体下移）
-            drawHexPanel(g, -280, -170, 560, 340, new Color(200, 108, 92), 252);
-        };
-        draw();
-        attachEnableRedraw(n, draw);
-
-        const mkLabel = (name: string, y: number, w: number, h: number, size: number,
-                         color: Color): Label => {
-            const ln = new Node(name); ln.setParent(n);
-            ln.setPosition(new Vec3(0, y, 0));
-            ln.addComponent(UITransform).setContentSize(w, h);
-            const l = ln.addComponent(Label);
-            l.fontSize = size; l.lineHeight = size + 6; l.color = color;
-            l.horizontalAlign = HorizontalTextAlignment.CENTER;
-            l.verticalAlign = VerticalTextAlignment.CENTER;
-            l.overflow = Label.Overflow.SHRINK;
-            l.enableWrapText = size < 16;
-            styleLabel(l, { outline: size >= 22 });
-            return l;
-        };
-        mkLabel('Title', 122, 400, 34, 24, UI_PALETTE.text).string = '确认卖出';
-        this._confirmName = mkLabel('Name', 78, 480, 30, 21, UI_PALETTE.text);
-        // 2026-10-30 新增（改动点）：技能详情行——当前档位完整描述，卖出前可再确认效果
-        this._confirmDesc = mkLabel('Desc', 16, 486, 88, 14, new Color(214, 228, 240, 255));
-        this._confirmDesc.horizontalAlign = HorizontalTextAlignment.LEFT;
-        this._confirmRefund = mkLabel('Refund', -48, 480, 26, 18, new Color(255, 214, 64, 255));
-        mkLabel('Warn', -86, 460, 44, 14, new Color(168, 186, 204, 230)).string =
-            '卖出后立即从技能格移除，本局内如需再用须重新购入';
-        const cancel = new Node('CancelBtn'); cancel.setParent(n);
-        cancel.setPosition(new Vec3(-130, -136, 0));
-        cancel.addComponent(UITransform).setContentSize(200, 52);
-        applyHexButtonSkin(cancel, 200, 52, new Color(70, 105, 130, 255));
-        const cl = new Node('L'); cl.setParent(cancel);
-        cl.addComponent(UITransform).setContentSize(184, 52);
-        const cancelLbl = cl.addComponent(Label);
-        cancelLbl.string = '取消'; cancelLbl.fontSize = 18;
-        cancelLbl.color = new Color(235, 246, 250, 255);
-        styleLabel(cancelLbl);
-        cancel.on(Node.EventType.TOUCH_END, () => { this.onButtonSfx?.(); this._closeConfirm(); }, this);
-        const ok = new Node('ConfirmBtn'); ok.setParent(n);
-        ok.setPosition(new Vec3(130, -136, 0));
-        ok.addComponent(UITransform).setContentSize(200, 52);
-        applyHexButtonSkin(ok, 200, 52, new Color(158, 60, 48, 255));
-        const ol = new Node('L'); ol.setParent(ok);
-        ol.addComponent(UITransform).setContentSize(184, 52);
-        const okLbl = ol.addComponent(Label);
-        okLbl.string = '确认卖出'; okLbl.fontSize = 18;
-        okLbl.color = new Color(250, 226, 216, 255);
-        styleLabel(okLbl);
-        ok.on(Node.EventType.TOUCH_END, () => this._confirmSell(), this);
-        registerKeyboardFocus(cancel, 200, 52);
-        registerKeyboardFocus(ok, 200, 52);
-        // 弹窗为模态：键盘焦点循环锁定在 取消/确认 两键
-        registerKeyboardModalScope(n);
-        n.active = false;
-        this._confirmNode = n;
-    }
-
-    /** 点「卖 N」：记录目标并弹出确认窗（不直接卖出）。 */
-    private _requestSell(i: number) {
-        const chip = this._chips[i];
-        if (!chip?.id || !this._confirmNode) return;
-        const inst = (this._ctx?.owned() ?? []).find(o => o.id === chip.id);
-        if (!inst) return;
-        this._confirmId = chip.id;
-        const hex = RARITY_COLOR[inst.rarity] ?? '#888888';
-        this._confirmName!.string = `${inst.category === '功能' ? '[功] ' : ''}${inst.name}  Lv.${inst.level ?? 1}`;
-        this._confirmName!.color = Color.fromHEX(new Color(), hex);
-        // 2026-10-30 改动点：确认卖出前回填当前档位技能描述（功能海克斯带 [功] 前缀）
-        this._confirmDesc!.string = inst.desc ?? '';
-        this._confirmRefund!.string = `回收 ${Math.round((inst.paid ?? 0) * 0.75)} 金币（购价的 75%）`;
-        // 弹窗置顶（翻页等兄弟节点之后创建的场景同样保险）
-        if (this._confirmNode.parent) {
-            this._confirmNode.setSiblingIndex(this._confirmNode.parent.children.length - 1);
-        }
-        this._confirmNode.active = true;
-        this.onButtonSfx?.();
-    }
-
-    private _confirmSell() {
-        const id = this._confirmId;
-        this._closeConfirm();
-        this.onButtonSfx?.();
-        if (id) this._ctx?.sell({ id } as AugDef);
-        this._populate();
-    }
-
-    private _closeConfirm() {
-        this._confirmId = '';
-        if (this._confirmNode) this._confirmNode.active = false;
     }
 
     private _skip() {

@@ -75,9 +75,11 @@ function makeShop(buyResult = true) {
     const mocks = {
         cc,
         './AugmentCardFx': { AugmentCardFx: FakeFx },
+        './OwnedAugmentBar': {},
         '../core/Constants': require('../dist/core/Constants'),
         '../core/LabelUtils': {}, '../core/DepotStyle': {}, '../core/SpriteUtils': {},
-        '../core/UIStyle': { keyboardFocusTarget: () => ({ setFocused() {} }), UI_PALETTE: { text: {} } },
+        '../core/UIStyle': { keyboardFocusTarget: () => ({ setFocused() {} }),
+            AUGMENT_SHOP_PALETTE: { text: {}, muted: {} } },
         '../core/ScreenFit': {},
     };
     const source = fs.readFileSync(path.join(__dirname, '../../assets/scripts/ui/AugSelectUI.ts'), 'utf8');

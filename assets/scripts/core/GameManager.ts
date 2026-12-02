@@ -1,5 +1,5 @@
 import { enemyProjectileArt, enemyProjectileSize, UNIT_ATTACK_ART } from '../data/CombatArtDB';
-import { moveEnemyBody } from './CombatCollision';
+import { moveEnemyBody, movePlayerCombatBody } from './CombatCollision';
 import { drawAttackSector, drawChargeLane, drawEnergyBeam, drawEnergyArc, localSectorBounds, sectorPath } from './CombatVfx';
 import {
     _decorator, Component, Node, Graphics, Color, Vec2, Vec3,
@@ -399,6 +399,8 @@ export class GameManager extends Component {
         this._audio.update(dt);
         // 新手引导步进（大厅段/战斗段共用，状态机内部自判条件）
         this._updateTutorial(dt);
+
+        if (this._augUI?.node.activeInHierarchy && this._input.justPressed('Escape')) this._augUI.handleEscape();
 
         // Hit-stop pauses combat simulation, but movement/input must stay responsive.
         if (this._hitStop.active) {
@@ -2771,8 +2773,9 @@ export class GameManager extends Component {
                 return this._augMgr.rollOptions(3, this._waveMgr.wave, { refresh: true });
             },
             owned: () => this._augMgr.all(),
+            sellValue: inst => this._augMgr.sellValue(inst),
             sell: (cardLike) => {
-                const inst = this._augMgr.unequip(cardLike.id, this._player, this);
+                const inst = this._augMgr.unequip(cardLike, this._player, this);
                 if (!inst) return false;
                 const refund = this._augMgr.sellValue(inst);
                 // 卖出回收同样走 refund：吃乘区时 75%回收×1.5 = 112.5% 实付，
@@ -4413,10 +4416,11 @@ export class GameManager extends Component {
             );
             // 实习刺客隐身：贴图与脚下阴影同步降为残影级透明（玩家仍能看清自己位置）
             const stealthed = !!(p as any).untargetable;
-            g.fillColor = new Color(0, 0, 0, stealthed ? 45 : 125);
+            const ghosted = p.alive && p.crowdGhost.active;
+            g.fillColor = new Color(0, 0, 0, stealthed ? 45 : ghosted ? 65 : 125);
             g.ellipse(px, py - 25, 21 * walkPose.shadowScale, 6.5 * walkPose.shadowScale); g.fill();
             if (p.sprite) {
-                const alpha = stealthed ? 85 : 255;
+                const alpha = stealthed ? 85 : ghosted ? 135 : 255;
                 const cur = p.sprite.color;
                 if (cur.a !== alpha) p.sprite.color = new Color(cur.r, cur.g, cur.b, alpha);
             }
@@ -4736,11 +4740,15 @@ export class GameManager extends Component {
         return moveInArena(this._arena, x, y, dx, dy, radius);
     }
 
-    movePlayerBody(dx: number, dy: number, _dt = 0) {
-        // 2026-11-25 玩家调整：角色与怪物没有碰撞体积——移动只受地形约束，
-        // 直接穿过怪物（原 CrowdEscape 被围消散机制随之退役，不会再被兵堆堵路围殴）
+    movePlayerBody(dx: number, dy: number, dt = 0) {
         const p = this._player;
-        return moveInArena(this._arena, p.x, p.y, dx, dy, p.radius);
+        const wasGhost = p.crowdGhost.active;
+        const next = movePlayerCombatBody(p, dx, dy, dt, this._enemies,
+            (x, y, mx, my, radius) => moveInArena(this._arena, x, y, mx, my, radius), p.crowdGhost);
+        if (!wasGhost && p.crowdGhost.active) {
+            this.floatingText?.spawn(p.x, p.y - 50, '幽灵脱困', '#9eeaff', 18, true);
+        }
+        return next;
     }
 
     moveEnemyBody(enemy: EnemyBase, dx: number, dy: number) {

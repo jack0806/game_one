@@ -4,6 +4,7 @@ import type { EnemyHitContext } from '../data/CombatArtDB';
 // ============================================================
 import { _decorator, Component, Node, Sprite, UITransform, Color } from 'cc';
 import { Vec, Rng, clamp } from '../core/MathUtils';
+import type { CrowdGhostState } from '../core/CombatCollision';
 import { CANVAS_W, CANVAS_H, PLAYFIELD_BOTTOM } from '../core/Constants';
 import { CHARACTERS, CharDef, CharStats, SKILL_Q_CD, SKILL_E_CD, fireStoredAttacks } from '../data/CharacterDB';
 import { GameConfig } from '../data/GameConfig';
@@ -77,6 +78,8 @@ export class PlayerController extends Component {
     alive   = true;
     /** 测试房间「玩家无敌」开关：true 时跳过一切伤害结算，便于观察 Boss 技能。 */
     godMode = false;
+    /** 被围死时暂时穿过敌人；与无敌、隐身独立。 */
+    crowdGhost: CrowdGhostState = { active: false, blockedTime: 0 };
     /** 持续伤害（测试房小boss毒刺/高能光束等）：吃护甲、不吃无敌帧，可叠加。 */
     dots: DotEffect[] = [];
     color   = '#00ffcc';
@@ -149,6 +152,8 @@ export class PlayerController extends Component {
 
     // ── 初始化 ───────────────────────────────────────────
     init(charId: string, game: any): void {
+        this.crowdGhost.active = false;
+        this.crowdGhost.blockedTime = 0;
         this.charId   = charId;
         this._charDef = CHARACTERS[charId];
         this._game    = game;
@@ -468,8 +473,15 @@ export class PlayerController extends Component {
 
     // ── 每帧更新 ─────────────────────────────────────────
     tickMovement(dt: number, input: any, game?: any): void {
-        if (!this.alive || this._buffs.some(b => b.mods.noMove || b.mods.stun) || this.getSpeed() <= 0) {
-                return;
+        if (!this.alive) {
+            this.crowdGhost.active = false;
+            this.crowdGhost.blockedTime = 0;
+            return;
+        }
+        if (this._buffs.some(b => b.mods.noMove || b.mods.stun) || this.getSpeed() <= 0) {
+            // 定身时不移动，仍检查敌人是否已离开，及时结束幽灵状态。
+            game?.movePlayerBody?.(0, 0, dt);
+            return;
         }
         let mx = input.moveX, my = input.moveY;
         if (mx !== 0 && my !== 0) { mx *= 0.707; my *= 0.707; }

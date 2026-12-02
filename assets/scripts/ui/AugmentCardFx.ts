@@ -3,14 +3,18 @@ import { CARD_BREAK_TIME, CARD_FX_LIFE, createDiamondFlow, diamondFacetColors,
     diamondFlowPoint, FlowDiamond, sampleFlowDiamond } from '../core/CardFracture';
 import { DT_MAX } from '../core/Constants';
 import { clamp, Rng } from '../core/MathUtils';
-import { drawHexPanel } from '../core/UIStyle';
+import { AUGMENT_SHOP_PALETTE as SHOP } from '../core/UIStyle';
 
 /** 卡面与购买快照共用底板；Graphics 的透明度需要显式绘制。 */
 export function drawAugmentCardFace(g: Graphics, width: number, height: number, accent: Color, alpha = 255): void {
     g.clear();
-    drawHexPanel(g, -width / 2, -height / 2, width, height, new Color(96, 123, 144), alpha);
-    g.fillColor = new Color(accent.r, accent.g, accent.b, alpha);
-    g.fillRect(-width / 2 + 18, height / 2 - 6, width - 36, 3);
+    g.fillColor = new Color(0, 0, 0, Math.round(alpha * 0.18));
+    g.roundRect(-width / 2, -height / 2 - 4, width, height, 3); g.fill();
+    g.fillColor = new Color(SHOP.card.r, SHOP.card.g, SHOP.card.b, alpha);
+    g.roundRect(-width / 2, -height / 2, width, height, 3); g.fill();
+    // 购买区也进入整卡快照，解体前不会突变为旧卡面。稀有度仅影响碎钻颜色。
+    g.fillColor = new Color(SHOP.button.r, SHOP.button.g, SHOP.button.b, alpha);
+    g.roundRect(width / 2 - 166, -height / 2 + 20, 142, 36, 2); g.fill();
 }
 
 interface StarDust {

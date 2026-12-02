@@ -1,10 +1,13 @@
-/** 实体身体分离（2026-11-25 玩家调整：英雄与怪物之间没有碰撞体积，
- *  玩家移动只受地形约束、直接穿过怪物；本模块只剩敌人之间的占位分离）。 */
+import { DT_MAX } from './Constants';
+
+/** 身体占位与被围脱困；所有位移仍经过地形约束。 */
 export interface CombatBody { x: number; y: number; radius: number; alive?: boolean; dead?: boolean; isBoss?: boolean; isMiniBoss?: boolean; mechSkyT?: number }
 export function contactDistance(a: CombatBody, b: CombatBody): number {
     return a.radius * (a.isBoss ? 1.15 : 1) + b.radius * (b.isBoss ? 1.15 : 1) + 3;
 }
 export type BodyMove = (x: number, y: number, dx: number, dy: number, radius: number) => { x: number; y: number };
+
+export interface CrowdGhostState { active: boolean; blockedTime: number }
 
 function blocks(body: CombatBody): boolean {
     return body.alive !== false && !body.dead && (body.mechSkyT ?? 0) <= 0;
@@ -57,12 +60,58 @@ export function moveCombatBody(body: CombatBody, dx: number, dy: number,
     return { x, y };
 }
 
-/** 敌群占位分离（玩家无碰撞体积后互不阻挡）；被前排挡住时沿两侧寻找空位。
- *  player 仅作为绕行评分的接近目标，不再是物理障碍。 */
+/** 短距离试走各方向，包含沿身体/墙边滑行；任一方向可走通就不算被围死。 */
+function hasEscapeRoute(body: CombatBody, obstacles: CombatBody[], move: BodyMove): boolean {
+    const reach = Math.max(40, body.radius * 3);
+    for (let i = 0; i < 24; i++) {
+        const angle = i * Math.PI / 12;
+        const point = moveCombatBody(body, Math.cos(angle) * reach, Math.sin(angle) * reach, obstacles, move);
+        if (Math.hypot(point.x - body.x, point.y - body.y) >= reach * 0.75) return true;
+    }
+    return false;
+}
+
+/** 平时被身体挡住；持续尝试移动且四周无路时幽灵化，不伤害或移除挡路敌人。
+ *  离开身体并出现出口后立即恢复，避免在穿过首领途中恢复碰撞导致反复卡住。
+ *  幽灵只改变身体阻挡，伤害、技能、地形均沿用原有规则。 */
+export function movePlayerCombatBody(body: CombatBody, dx: number, dy: number, dt: number,
+    obstacles: CombatBody[], move: BodyMove, ghost: CrowdGhostState): { x: number; y: number } {
+    const reach = Math.max(40, body.radius * 3) + Math.hypot(dx, dy) + 3;
+    const nearby = obstacles.filter(other => other !== body && blocks(other) &&
+        Math.hypot(other.x - body.x, other.y - body.y) <= contactDistance(body, other) + reach);
+    const terrain = move(body.x, body.y, dx, dy, body.radius);
+    const restoreIfClear = (point: { x: number; y: number }) => {
+        const probe = { ...body, x: point.x, y: point.y };
+        const overlaps = nearby.some(other => Math.hypot(other.x - point.x, other.y - point.y) < contactDistance(body, other) + 2);
+        if (!overlaps && (!nearby.length || hasEscapeRoute(probe, nearby, move))) ghost.active = false;
+    };
+    if (ghost.active) {
+        ghost.blockedTime = 0;
+        restoreIfClear(terrain);
+        return terrain;
+    }
+    const normal = moveCombatBody(body, dx, dy, nearby, move);
+    const terrainTravel = Math.hypot(terrain.x - body.x, terrain.y - body.y);
+    const bodyTravel = Math.hypot(normal.x - body.x, normal.y - body.y);
+    // 只统计敌人造成的阻挡；抵墙、松开移动键不会积累脱困时间。
+    if (nearby.length && terrainTravel > 0.01 && bodyTravel < terrainTravel * 0.35) {
+        ghost.blockedTime += Math.max(0, Math.min(dt, DT_MAX));
+        if (ghost.blockedTime >= 0.18 && !hasEscapeRoute(body, nearby, move)) {
+            ghost.active = true;
+            ghost.blockedTime = 0;
+            restoreIfClear(terrain);
+            return terrain;
+        }
+    } else ghost.blockedTime = 0;
+    return normal;
+}
+
+/** 敌群占位分离；被前排挡住时沿两侧寻找空位。
+ *  此处只移动敌人，player 作为绕行评分的接近目标，玩家侧的阻挡由上方函数处理。 */
 export function moveEnemyBody(enemy: CombatBody, player: CombatBody, neighbors: CombatBody[],
     dx: number, dy: number, move: BodyMove): { x: number; y: number } {
     const distance = Math.hypot(enemy.x - player.x, enemy.y - player.y);
-    // 2026-11-25 玩家调整：英雄与怪物无碰撞——障碍表只含其他敌人
+    // 敌人的占位绕行只避让其他敌人，不给英雄施加推力。
     const obstacles = distance < 260 ? neighbors : [];
     const direct = moveCombatBody(enemy, dx, dy, obstacles, move);
     const length = Math.hypot(dx, dy);

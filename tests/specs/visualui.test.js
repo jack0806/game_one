@@ -609,7 +609,7 @@ test('购买强化卡碎裂特效:买入成功解体原卡面并留下回执,关
     assert.match(augSource, /c\.receipt\.active = sold/);
     assert.match(augSource, /update\(dt: number\)/);
     // 商店页关闭时清场，不留悬空碎片节点
-    assert.match(augSource, /hide\(\) \{ this\._clearShatter\(\); this\.node\.active = false; \}/);
+    assert.match(augSource, /hide\(\) \{ this\._clearShatter\(\); this\._ownedBar\?\.hide\(\); this\.node\.active = false; \}/);
     // 购买链路抗异常（2026-11-12 线上反馈）：ctx.buy 中途抛错按实际持有回填成败，
     // 反馈层异常不吞购买结果——杜绝"钱扣了、卡没变已售出"的隐形购买
     assert.match(augSource, /ctx\.buy 抛异常，按实际持有状态回填/);
@@ -617,21 +617,14 @@ test('购买强化卡碎裂特效:买入成功解体原卡面并留下回执,关
     assert.match(augSource, /购买反馈异常（购买本身已成功）/);
 });
 
-test('海克斯卖出=显式按钮+确认弹窗:标签本体不绑定卖出,确认后才调ctx.sell', () => {
+test('海克斯商店接入底部构筑栏，浏览与出售使用独立详情', () => {
     const augSource = fs.readFileSync(path.join(root, 'assets/scripts/ui/AugSelectUI.ts'), 'utf8');
-    // 每格右缘内嵌「卖 N」按钮，是唯一卖出入口；按钮直接标注回收额
-    assert.match(augSource, /const sellSkin = applyHexButtonSkin\(sellBtn, 52, 36/);
-    assert.match(augSource, /sellBtn\.on\(Node\.EventType\.TOUCH_END, \(\) => this\._requestSell\(i\), this\)/);
-    assert.match(augSource, /chip\.sellLabel\.string = `卖 \$\{Math\.round\(\(inst\.paid \?\? 0\) \* 0\.75\)\}`/);
-    // 标签本体不再绑定 TOUCH_END 卖出（防连点误卖）
-    assert.doesNotMatch(augSource, /chip\.on\(Node\.EventType\.TOUCH_END, \(\) => this\._sell\(i\), this\)/);
-    assert.doesNotMatch(augSource, /再点一次确认卖出/);
-    // 确认弹窗：模态（BlockInputEvents + keyboardModalScope），确认后才调 ctx.sell
-    assert.match(augSource, /private _buildSellConfirm\(\)/);
-    assert.match(augSource, /registerKeyboardModalScope\(n\)/);
-    assert.match(augSource, /private _confirmSell\(\)[\s\S]*?this\._closeConfirm\(\);[\s\S]*?if \(id\) this\._ctx\?\.sell\(\{ id \} as AugDef\)/);
-    // 开页重置弹窗（不残留上一次确认目标）
-    assert.match(augSource, /this\._chipPage = 0;\s*this\._closeConfirm\(\);/);
-    // 底部提示文字同步新玩法
-    assert.match(augSource, /点「卖」按钮并确认后回收 75% 购价/);
+    const bar = fs.readFileSync(path.join(root, 'assets/scripts/ui/OwnedAugmentBar.ts'), 'utf8');
+    assert.match(augSource, /new OwnedAugmentBar/);
+    assert.doesNotMatch(augSource, /class ChipSlot|SellBtn|_requestSell/);
+    assert.match(bar, /new Node\('OwnedBuildBar'\)/);
+    assert.match(bar, /registerKeyboardModalScope\(this\.overlay\)/);
+    assert.match(bar, /new CodexDetailView/);
+    assert.match(bar, /this\.ctx\?\.sell\(inst\)/, '出售传递被选中的实例');
+    assert.match(augSource, /this\._ownedBar\?\.show\(ctx\)/, '每次开页重置详情和分页');
 });

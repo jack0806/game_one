@@ -432,12 +432,14 @@ export class AugmentManager {
      * 数值型钩子按 onLevel(level, 0) 回退加成。
      * 返回该实例（含 paid 供退款），未找到返回 null。
      */
-    unequip(id: string, player: any, game: any): AugmentDef | null {
+    unequip(target: string | AugmentDef, player: any, game: any): AugmentDef | null {
+        // 旧调用可按 id 卸下；商店按实例出售，防止同名功能强化卖错档位/实付价。
+        const matches = (inst: AugmentDef) => typeof target === 'string' ? inst.id === target : inst === target;
         let list = this.active;
-        let idx = this.active.findIndex(a => a.id === id);
+        let idx = this.active.findIndex(matches);
         if (idx < 0) {
             list = this.functional;
-            idx = this.functional.findIndex(a => a.id === id);
+            idx = this.functional.findIndex(matches);
         }
         if (idx < 0) return null;
         const inst = list[idx];

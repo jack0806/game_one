@@ -1,9 +1,8 @@
 'use strict';
-// 2026-11-25 玩家调整：角色与怪物之间没有碰撞体积——玩家移动只受地形约束，
-// 直接穿过怪物（不再被兵堆堵路围殴）；敌人之间仍保留占位分离。
+// 玩家正常占位，被围死时幽灵脱困；敌人之间仍保留占位分离。
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { moveCombatBody, moveEnemyBody, contactDistance } = require('../dist/core/CombatCollision');
+const { moveCombatBody, moveEnemyBody, movePlayerCombatBody, contactDistance } = require('../dist/core/CombatCollision');
 const { PlayerController } = require('../dist/entities/PlayerController');
 const { EnemyBase } = require('../dist/entities/EnemyBase');
 const { BossController } = require('../dist/entities/BossController');
@@ -22,28 +21,29 @@ function createEnemy(unit, game) {
     return enemy;
 }
 
-test('英雄持续走向全部37种静止敌人：直接穿过，敌人不被推走也不阻挡', () => {
+test('英雄持续走向全部敌人：单个敌人正常挡路，可从侧面绕行且不触发幽灵', () => {
     for (const unit of UNIT_CATALOG) {
         const game = makeMockGame(), enemy = createEnemy(unit, game);
         enemy.x = 500; enemy.y = 300;
         const player = new PlayerController();
         player.x = 250; player.y = 300; player.hp = 100;
         player.stats = { speed: 180 };
-        // GameManager.movePlayerBody 新口径：只走地形，不带敌人障碍
-        game.movePlayerBody = (dx, dy) => free(player.x, player.y, dx, dy);
+        game.movePlayerBody = (dx, dy, dt) => movePlayerCombatBody(player, dx, dy, dt, [enemy], free, player.crowdGhost);
         for (let i = 0; i < 240; i++) player.tickMovement(1 / 60, { moveX: 1, moveY: 0 }, game);
         assert.equal(enemy.x, 500, unit.id + '不能被走路推开');
         assert.equal(enemy.y, 300);
-        assert.ok(player.x > 800, unit.id + '英雄应直接穿过敌人（实际 ' + player.x.toFixed(0) + '）');
+        assert.ok(distance(player, enemy) >= contactDistance(player, enemy) - 0.01, unit.id + '正常保持身体间距');
+        assert.ok(player.x < enemy.x, unit.id + '单方向顶住敌人不会穿身');
+        assert.equal(player.crowdGhost.active, false, unit.id + '侧面可绕行，不算被围');
     }
 });
 
-test('高速移动同样穿过敌人身体，不减速不停顿', () => {
+test('高速移动也会被单个首领身体截住，不会跨帧穿透', () => {
     const p = body(100, 300, 16), enemy = body(300, 300, 45);
     enemy.isBoss = true;
-    // 玩家不再走 moveCombatBody（那是敌人间分离用的），直接位移
-    Object.assign(p, free(p.x, p.y, 700, 0));
-    assert.equal(p.x, 800, '穿过后到达目标位置');
+    const ghost = { active: false, blockedTime: 0 };
+    Object.assign(p, movePlayerCombatBody(p, 700, 0, 1 / 60, [enemy], free, ghost));
+    assert.ok(p.x < enemy.x - contactDistance(p, enemy) + 0.01, '停在首领身体外');
     assert.equal(enemy.x, 300, '敌人不被推动');
     assert.equal(enemy.y, 300);
 });
@@ -64,17 +64,18 @@ test('小兵与首领正常追近能停住并近战命中，静止英雄不被�
     }
 });
 
-test('迎面移动互相穿过：英雄自由走位，敌人沿自身路径行进', () => {
+test('正常接触后仍能后退脱离，不推动挡路敌人', () => {
     const p = body(200, 300, 16), e = body(500, 300);
-    for (let n = 0; n < 100; n++) {
-        Object.assign(p, free(p.x, p.y, 3, 0));                       // 英雄只受地形
-        Object.assign(e, moveEnemyBody(e, p, [e], -2, 0, free));      // 敌人只避让其他敌人
-    }
-    assert.ok(p.x > 480, '英雄越过敌人原位');
-    assert.ok(e.x < 310, '敌人继续行进不被英雄阻挡');
+    const ghost = { active: false, blockedTime: 0 };
+    for (let n = 0; n < 120; n++) Object.assign(p, movePlayerCombatBody(p, 3, 0, 1 / 60, [e], free, ghost));
+    assert.ok(p.x < e.x, '接触后停下');
+    const stopped = p.x;
+    Object.assign(p, movePlayerCombatBody(p, -30, 0, 1 / 60, [e], free, ghost));
+    assert.equal(p.x, stopped - 30, '后退不受阻挡');
+    assert.equal(e.x, 500, '不推动敌人');
 });
 
-test('前排占位不被后排推走，后排绕过前排后可贴到英雄位置(无碰撞)', () => {
+test('前排占位不被后排推走，后排绕过前排后可接近英雄', () => {
     const p = body(500, 300, 16), front = body(463, 300), rear = body(400, 300);
     for (let n = 0; n < 150; n++) {
         const a = Math.atan2(p.y - rear.y, p.x - rear.x);
@@ -83,7 +84,7 @@ test('前排占位不被后排推走，后排绕过前排后可贴到英雄位�
     }
     assert.deepEqual(front, body(463, 300), '前排不被推走');
     assert.equal(p.x, 500, '英雄位置不动');
-    assert.ok(distance(p, rear) < 30, '后排穿过/绕过前排贴到英雄（无碰撞）');
+    assert.ok(distance(p, rear) < 30, '后排绕过前排追到英雄附近');
 });
 
 test('死者与飞空首领不阻挡敌人间移动', () => {
@@ -93,7 +94,7 @@ test('死者与飞空首领不阻挡敌人间移动', () => {
     }
 });
 
-test('六章墙角连续斜向走位不穿地形，可以穿过敌人身体', () => {
+test('六章墙角连续斜向走位共用身体与地形约束', () => {
     const { arenaForChapter } = require('../dist/data/ChapterArenaDB');
     const { safeArenaPoint, moveInArena, isArenaFree } = require('../dist/core/ArenaGeometry');
     for (let chapter = 1; chapter <= 6; chapter++) {
@@ -101,23 +102,21 @@ test('六章墙角连续斜向走位不穿地形，可以穿过敌人身体', ()
         const e = { ...body(0, 0, 32), ...safeArenaPoint(arena, 300, 420, 32) };
         const p = { ...body(0, 0, 16), ...safeArenaPoint(arena, 450, 420, 16) };
         const start = { ...e }, move = (x, y, dx, dy, r) => moveInArena(arena, x, y, dx, dy, r);
-        let crossed = false;
+        const ghost = { active: false, blockedTime: 0 };
         for (let n = 0; n < 360; n++) {
             const a = Math.atan2(e.y - p.y, e.x - p.x) + (n < 180 ? 0.35 : -0.35);
-            // 新口径：玩家只走地形（GameManager.movePlayerBody 同款）
-            Object.assign(p, move(p.x, p.y, Math.cos(a) * 3, Math.sin(a) * 3, p.radius));
-            if (distance(p, e) < contactDistance(p, e) - 5) crossed = true;
+            Object.assign(p, movePlayerCombatBody(p, Math.cos(a) * 3, Math.sin(a) * 3, 1 / 60, [e], move, ghost));
             assert.deepEqual(e, start, '敌人不被穿行推动');
             assert.ok(isArenaFree(arena, p.x, p.y, p.radius), '不穿地形');
         }
-        assert.ok(crossed, '第' + chapter + '章应发生过穿身');
     }
 });
 
-test('GameManager.movePlayerBody 新口径：只受地形约束，无敌人障碍与消散(源断言)', () => {
+test('GameManager 正常与打击停顿移动共用幽灵脱困入口，脱困不移除敌人', () => {
     const fs = require('node:fs'), path = require('node:path');
     const gm = fs.readFileSync(path.join(__dirname, '../../assets/scripts/core/GameManager.ts'), 'utf8');
     assert.doesNotMatch(gm, /separatePlayerBodies/, '分离机制整体退役');
     assert.doesNotMatch(gm, /crowdEscape/, '被围消散机制退役');
-    assert.match(gm, /return moveInArena\(this\._arena, p\.x, p\.y, dx, dy, p\.radius\)/, '玩家移动只走地形');
+    assert.match(gm, /movePlayerCombatBody\(p, dx, dy, dt, this\._enemies/, '统一传入全部敌人');
+    assert.match(gm, /p\.alive && p\.crowdGhost\.active/, '幽灵状态带半透明表现');
 });

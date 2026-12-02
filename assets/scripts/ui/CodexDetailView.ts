@@ -14,7 +14,8 @@ export class CodexDetailView {
     private grabbing = false;
     private grabOffset = 0;
 
-    constructor(parent: Node, x: number, y: number, private readonly width: number, private readonly height: number) {
+    constructor(parent: Node, x: number, y: number, private readonly width: number, private readonly height: number,
+        private readonly options: { autoHideScrollbar?: boolean; boldBody?: boolean } = {}) {
         const root = new Node('CodexReader'); root.setParent(parent); root.setPosition(x, y);
         root.addComponent(UITransform).setContentSize(width, height);
         const viewport = new Node('Viewport'); viewport.setParent(root);
@@ -77,7 +78,7 @@ export class CodexDetailView {
         label.fontSize = fontSize; label.lineHeight = Math.round(fontSize * 1.55); label.color = color;
         label.horizontalAlign = HorizontalTextAlignment.LEFT; label.verticalAlign = VerticalTextAlignment.TOP;
         label.enableWrapText = true; label.overflow = Label.Overflow.RESIZE_HEIGHT;
-        styleLabel(label, { outline: false }); label.updateRenderData(true);
+        styleLabel(label, { outline: false, bold: fontSize >= 18 || this.options.boldBody !== false }); label.updateRenderData(true);
         return transform.contentSize.height;
     }
 
@@ -89,6 +90,7 @@ export class CodexDetailView {
 
     private drawBar(): void {
         const max = Math.max(0, this.scroll.getMaxScrollOffset().y);
+        this.bar.active = !this.options.autoHideScrollbar || max > 0;
         const g = this.barGraphics; g.clear();
         this.thumbHeight = max > 0 ? Math.max(40, this.height * this.height / (this.height + max)) : this.height;
         const ratio = max > 0 ? Math.max(0, Math.min(1, this.scroll.getScrollOffset().y / max)) : 0;

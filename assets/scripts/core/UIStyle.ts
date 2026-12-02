@@ -12,7 +12,25 @@ type ButtonVisualState = 'normal' | 'hover' | 'pressed' | 'disabled';
 
 export interface HexButtonOptions {
     focusScale?: number;
+    /** 强化商店采用简洁实色按钮，其余页面沿用原有金属皮肤。 */
+    flat?: boolean;
 }
+
+/** 强化商店：蓝灰底、灰米卡面、暖金操作提示。 */
+export const AUGMENT_SHOP_PALETTE = {
+    background: new Color(22, 39, 54, 255),
+    card: new Color(207, 208, 198, 255),
+    ink: new Color(33, 49, 59, 255),
+    cardMuted: new Color(94, 105, 108, 255),
+    text: new Color(229, 229, 220, 255),
+    muted: new Color(170, 187, 198, 255),
+    button: new Color(41, 67, 83, 255),
+    pad: new Color(38, 58, 72, 255),
+    selected: new Color(78, 98, 106, 255),
+    gold: new Color(214, 177, 107, 255),
+    action: new Color(197, 166, 107, 255),
+    danger: new Color(174, 89, 79, 255),
+};
 
 export interface KeyboardFocusTarget {
     isDisabled(): boolean;
@@ -231,6 +249,18 @@ export function applyHexButtonSkin(
         }
         const activeAccent = disabled ? new Color(92, 104, 116, 210) : accent;
         const lift = state === 'hover' ? 22 : state === 'pressed' ? -8 : 0;
+
+        if (options.flat) {
+            g.fillColor = new Color(Math.max(0, Math.min(255, activeAccent.r + lift)),
+                Math.max(0, Math.min(255, activeAccent.g + lift)),
+                Math.max(0, Math.min(255, activeAccent.b + lift)), disabled ? 100 : 255);
+            g.roundRect(-width / 2, -height / 2, width, height, 3); g.fill();
+            if (focused && !disabled) {
+                g.strokeColor = AUGMENT_SHOP_PALETTE.gold; g.lineWidth = 2;
+                g.roundRect(-width / 2 - 3, -height / 2 - 3, width + 6, height + 6, 4); g.stroke();
+            }
+            return;
+        }
 
         // 独立投影 + 双层底板形成厚度，避免“一个带颜色的长方形”。
         g.fillColor = new Color(0, 0, 0, disabled ? 80 : 155);

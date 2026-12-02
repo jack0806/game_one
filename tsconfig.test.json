@@ -66,6 +66,7 @@
     "assets/scripts/core/CombatCollision.ts",
     "assets/scripts/data/CombatArtDB.ts",
     "assets/scripts/ui/TutorialState.ts",
+    "assets/scripts/ui/OwnedAugmentBar.ts",
     "assets/scripts/ui/CodexDetailView.ts"
   ]
 }

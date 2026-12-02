@@ -86,7 +86,8 @@ test('海克斯商店UI:不再有兑换按钮,持有条格数动态显示(源断
     assert.doesNotMatch(ui, /兑换 第6格/, '兑换入口已迁至兑换台');
     assert.doesNotMatch(ui, /exchangeState\?/, '商店ctx不再暴露兑换');
     assert.match(ui, /slotCap\?\(\): number/, 'ctx 仍暴露技能格上限');
-    assert.match(ui, /\$\{owned\.length - funcCount\}\/\$\{slotCap\} 格/, '持有条格数动态显示');
+    const bar = fs.readFileSync(path.join(__dirname, '../../assets/scripts/ui/OwnedAugmentBar.ts'), 'utf8');
+    assert.match(bar, /\$\{skills\.length\}\/\$\{cap\} 格/, '构筑栏格数动态显示');
 });
 
 test('兑换台UI:战术扩容接线与一次性灰显(源断言)', () => {
