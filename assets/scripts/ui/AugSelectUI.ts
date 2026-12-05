@@ -198,7 +198,7 @@ export class AugSelectUI extends Component {
         n.setPosition(new Vec3(-60, 312, 0));
         n.addComponent(UITransform).setContentSize(520, 42);
         const lbl = n.addComponent(Label);
-        lbl.string = '海克斯强化';
+        lbl.string = '自我强化';
         lbl.fontSize = 26;
         lbl.color = UI_PALETTE.text;
         styleLabel(lbl);
