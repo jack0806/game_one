@@ -361,7 +361,7 @@ export class StatsPanel extends Component {
         emblemSp.sizeMode = Sprite.SizeMode.CUSTOM;
         emblemSp.color = new Color(145, 187, 203, 190);
         applyArtSprite(emblemSp, 'ui_icon_hex01');
-        this._label(this._emptyAug, 'EmptyTitle', '尚未装备海克斯强化',
+        this._label(this._emptyAug, 'EmptyTitle', '尚未装备自我强化',
             0, -35, 520, 38, 24, TEXT, HorizontalTextAlignment.CENTER);
         this._label(this._emptyAug, 'EmptyHint', '波次间获得的强化会收录于此，可点按查看完整效果。',
             0, -85, 590, 38, 16, MUTED, HorizontalTextAlignment.CENTER);

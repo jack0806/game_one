@@ -122,7 +122,7 @@ export function lobbyGuideSteps(): GuideStepDef[] {
     return [
         {
             title: '欢迎来到 HEXBLAST',
-            text: '顶视角射击 Roguelite：一局一章 15 波，击杀拾取金币装备，波间用海克斯强化滚雪球。这里是你的当前档案，点「切换档案」可随时更换。',
+            text: '顶视角射击 Roguelite：一局一章 15 波，击杀拾取金币装备，波间用自我强化滚雪球。这里是你的当前档案，点「切换档案」可随时更换。',
             target: { x: -431, y: 90, w: 334, h: 272 },
             side: 'right',
         },

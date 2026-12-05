@@ -473,7 +473,7 @@ export const LEGACY_ACHIEVEMENTS = [
     {
         "id": "aug_3",
         "name": "初窥门径",
-        "desc": "单局装备 3 个海克斯强化",
+        "desc": "单局装备 3 个自我强化",
         "artKey": "summon",
         "rarity": "普通"
     },
@@ -494,7 +494,7 @@ export const LEGACY_ACHIEVEMENTS = [
     {
         "id": "aug_6",
         "name": "收藏家",
-        "desc": "单局装备 12 个海克斯强化",
+        "desc": "单局装备 12 个自我强化",
         "artKey": "summon",
         "rarity": "稀有"
     },

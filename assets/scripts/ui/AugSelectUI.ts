@@ -171,7 +171,7 @@ export class AugSelectUI extends Component {
         n.setPosition(new Vec3(-492, 310, 0));
         n.addComponent(UITransform).setContentSize(208, 40);
         const lbl = n.addComponent(Label);
-        lbl.string = '海克斯强化';
+        lbl.string = '自我强化';
         lbl.fontSize = 26;
         lbl.lineHeight = 34;
         lbl.overflow = Label.Overflow.SHRINK;
