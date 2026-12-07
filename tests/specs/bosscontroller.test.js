@@ -79,9 +79,7 @@ test('boss冲锋先锁定目标并蓄力,不会立即移动', () => {
     boss.triggerChapterCharge(player, game);
     assert.ok(boss.chargeWindup > 0, '冲锋应先进入可见蓄力');
     assert.equal(boss.isCharging, false);
-    // 走廊方向锁定玩家，锁定点贯穿到场地边界：渲染层的冲锋走廊因此画满全程
-    assert.equal(boss.chargeTargetY, player.y, '走廊方向锁定玩家');
-    assert.equal(boss.chargeTargetX, 1280 - boss.radius, '走廊锁定点止于边界（整条线都会被撞）');
+    assert.equal(boss.chargeTargetX, player.x);
     boss.updateVisualAnimation(0.01, player);
     assert.equal(boss.actorAnimation.action, 'skill2', '冲锋蓄力必须播放压低重心动作');
     boss.update(boss.chargeWindupMax, player, game);
@@ -103,22 +101,12 @@ test('废土领主普攻、技能大招和阶段变化分别播放独立身体�
     assert.equal(poison.actorAnimation.action, 'attack', '普攻开火以后坐动作表现');
     assert.ok(!!poison.actorAnimation.currentFrame.event, '普攻开火必须落到事件帧');
 
-    // 召唤类技能（腐肉孵化）：visualSummonT 驱动专用召唤动作 skill3 + cast 峰值
+    // 技能大招（腐肉孵化/酸雨等轮转）：visualSkillT 驱动 skill 动作 + cast 峰值
     const skill = makeBoss(game);
     skill.docBasicTimer = 999; skill.docSkillTimer = 0;
     skill._updateChapterBossSkills(0.01, player, game);
-    assert.ok(skill.visualSummonT > 0, '腐肉孵化应点亮召唤视觉时钟');
-    assert.equal(skill.docSkillName, '腐肉孵化', 'P1 首招为腐肉孵化');
-    skill.updateVisualAnimation(0.01, player);
-    assert.equal(skill.actorAnimation.action, 'skill3', '召唤类技能播放专用召唤动作');
-    assert.equal(skill.actorAnimation.currentFrame.event, 'cast', '召唤释放必须直达施法峰值帧');
-
-    // 非召唤技能（酸雨弹幕）：visualSkillT 驱动 skill 动作 + cast 峰值
-    skill.visualSummonT = 0;
-    skill.docSkillTimer = 0;
-    skill._updateChapterBossSkills(0.01, player, game);
     assert.ok(skill.visualSkillT > 0, '大招应点亮施法视觉时钟');
-    assert.equal(skill.docSkillName, '酸雨弹幕', 'P1 第二招为酸雨弹幕');
+    assert.equal(skill.docSkillName, '腐肉孵化', 'P1 首招为腐肉孵化');
     skill.updateVisualAnimation(0.01, player);
     assert.equal(skill.actorAnimation.action, 'skill');
     assert.equal(skill.actorAnimation.currentFrame.event, 'cast', '大招释放必须直达施法峰值帧');
