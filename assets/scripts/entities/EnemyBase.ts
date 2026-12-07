@@ -230,6 +230,14 @@ export class EnemyBase {
     _frostMarkT = 0;
     /** 暗元素腐蚀标记剩余（同上，Boss 也可被腐蚀）。 */
     _shadowMarkT = 0;
+    /** 腐肉孵化护卫（ch1 废土领主）：领主存活期间驻守其身后，玩家贴近才转仇恨；领主死亡即解除。 */
+    broodGuard: { x: number; y: number; alive: boolean } | null = null;
+    /** 驻守槽位序号：同批腐肉按序在领主身后错开。 */
+    broodSlot = 0;
+    /** 驻守槽位的身后偏角（弧度）：左右成对优先，第三只补正后。 */
+    private static readonly BROOD_SLOTS = [-0.75, 0.75, 0];
+    /** 被外部点燃的自爆引信爆伤（尸潮共振）：>0 时取代自身攻击力作为爆伤。 */
+    _blastDmg = 0;
     /** 天雷·触雷剩余（hex25 金色强化）：5秒内防御减半、受伤的25%额外以真实伤害结算。 */
     thunderMarkT = 0;
 
@@ -279,6 +287,7 @@ export class EnemyBase {
         this._inkUsed = false; this._oneShot = false;
         this.miniEnraged = false;
         this._frostStacks = 0; this._frostMarkT = 0; this._shadowMarkT = 0; this.thunderMarkT = 0;
+        this.broodGuard = null; this.broodSlot = 0; this._blastDmg = 0;
         // 侧移包抄：只有依赖贴身输出的近战单位参与（远程/机制怪保持直线意图，保证弹道可读）。
         // 偏置按创建序循环分配（-1/0/1），不用随机——同屏自然错落且测试可复现。
         if (['grunt', 'shield', 'exploder', 'golem', 'elite_grunt', 'miniboss',
@@ -1106,7 +1115,8 @@ export class EnemyBase {
                     if (player.stats?.dropBlastImmune) {
                         game.floatingText?.spawn?.(this.x, this.y - 30, '引信哑火！', '#ffca7a', 15, true);
                     } else {
-                        player.takeDamage(this.damage * this.buffDmgMult, game, { ignoreIframe: game?.state === 'testRoom', impact: { source: this.hitSource, angle: Math.atan2(player.y - this.y, player.x - this.x) } });
+                        // 被尸潮共振点燃的单位按领主爆伤结算（_blastDmg），熔爆蜱自身仍用攻击力。
+                        player.takeDamage(this._blastDmg > 0 ? this._blastDmg : this.damage * this.buffDmgMult, game, { ignoreIframe: game?.state === 'testRoom', impact: { source: this.hitSource, angle: Math.atan2(player.y - this.y, player.x - this.x) } });
                     }
                 }
                 this.invulnerable = false;
@@ -1390,6 +1400,21 @@ export class EnemyBase {
                 aiTarget = { x: CANVAS_W / 2, y: PLAYFIELD_BOTTOM / 2, alive: true };
             }
         }
+        // 腐肉孵化护卫（ch1 废土领主）：领主存活且玩家未贴近时驻守领主身后——
+        // 自动索敌打不到身后，腐肉才留得下来被领主吞噬 / 被终技引爆。
+        // 槽位按序在身后扇面错开（先左右成对、再补正后），第 4 只起站外圈。
+        let holdGuard = false;
+        if (this.broodGuard) {
+            const lord = this.broodGuard;
+            if (!lord.alive) this.broodGuard = null;
+            else if (Vec.dist(this.x, this.y, player.x, player.y) > 190) {
+                const idx = Math.max(1, this.broodSlot);
+                const slot = Math.atan2(lord.y - player.y, lord.x - player.x) + EnemyBase.BROOD_SLOTS[(idx - 1) % 3];
+                const dist = 115 + (Math.floor((idx - 1) / 3) % 2) * 42;
+                aiTarget = { x: lord.x + Math.cos(slot) * dist, y: lord.y + Math.sin(slot) * dist, alive: true };
+                holdGuard = true;
+            }
+        }
         // 保命分身(海克斯32)：分身存在时小怪改追分身（仇恨牵引，近战会围堵
         // 分身而够不到主角；远程单位整体跳过走位/开火逻辑，同样追堵分身）。
         const lifeClone = (game as any)?._lifeClone;
@@ -1416,6 +1441,8 @@ export class EnemyBase {
                 mvy = dx * Math.sin(rot) + dy * Math.cos(rot);
             }
         }
+        // 驻守位上原地待命：腐肉护卫到位后不再朝槽位蹭步。
+        if (holdGuard && Vec.dist(this.x, this.y, aiTarget.x, aiTarget.y) <= 14) { mvx = 0; mvy = 0; }
         let archerShot = false;
         let needleShot = false;
         let frostShot = false;

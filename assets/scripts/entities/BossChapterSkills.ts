@@ -17,6 +17,13 @@ import { EnemyBase } from './EnemyBase';
 
 export interface ChapterBossSkill {
     name: string;
+    /**
+     * 签名粒子键（EnemySignatureDB）：缺省 'skill1'；
+     * 空串 = 不由调度器发（如蛮牛冲撞，签名随 _startCharge 的 charge 键发射）。
+     */
+    sign?: string;
+    /** 召唤类技能改播专用召唤动作（skill3），缺省播施法动作（skill）。 */
+    summon?: boolean;
     /** 技能名浮字颜色取 boss.glowColor；exec 只负责机制，浮字/签名粒子由调度器统一发。 */
     exec: (boss: any, player: any, game: any) => void;
 }
@@ -25,19 +32,93 @@ export interface ChapterBossSkill {
 function pr(player: any): number { return player.radius ?? 16; }
 
 // ── ch1 废土领主·腐肉：腐肉孵化 / 酸雨弹幕 / 蛮牛冲撞 / 尸潮共振 ──
+// 2026-12-07 优化（保留五招与"孵化→吞噬→引爆"主题，只修实际表现）：
+//  1. 旧版孵化的锈齿扑兵直冲玩家、约1秒即被清掉，食腐（需300px内有小怪）与
+//     尸潮共振（引爆小怪）几乎永远落空 → 腐肉改为驻守领主身后的护卫
+//     （EnemyBase.broodGuard），玩家贴近才转仇恨；
+//  2. 酸雨由"玩家周围随机撒5发"改为分波追身雨幕（按玩家移速前探落点），
+//     落地直伤走 Boss 乘区（原为酸囊投手固定4点、不吃难度）；
+//  3. 蛮牛冲撞提速加长并带身体撞击伤害（原速 186px/s 慢于玩家、冲撞本身无伤），
+//     走廊预警延伸到场地边界（BossController._chargeLaneEnd）；
+//  4. 尸潮共振的三环波只判定 22px 环带却画成实心大圆 → 改用环带预警
+//     （spawnWarnRing）；终技固定在玩家周围唤出自爆腐肉，不再只是"无小怪时的退化"。
+
+/** 腐肉孵化：护卫相对野生锈齿扑兵的血量倍率（集火仍能快速清掉）。 */
+const BROOD_HP_MULT = 1.5;
+/** 场上驻守护卫上限：简单难度只保留腐肉孵化、或玩家不清腐肉时不会无限堆积。 */
+const BROOD_CAP = 6;
+/** 被点燃腐肉的引信时长（秒）与爆伤倍率（对领主表伤；半径沿用熔爆蜱的 92）。 */
+const BROOD_FUSE = 1.2;
+const BROOD_BLAST_MULT = 0.6;
+
+/** 孵化一只腐肉（rust_biter 底子）：guard = 驻守领主身后；fuse > 0 = 出土即点燃。 */
+function hatchBrood(boss: any, game: any, x: number, y: number, guard: boolean, fuse = 0): any {
+    const e = game.spawnEnemy?.('rust_biter', x, y);
+    if (!e) return e;
+    e.maxHp = Math.max(1, Math.round(e.maxHp * BROOD_HP_MULT));
+    e.hp = e.maxHp;
+    if (guard) {
+        e.broodGuard = boss;
+        e.broodSlot = (boss._broodSeq = (boss._broodSeq ?? 0) + 1);
+    }
+    if (fuse > 0) ignite(e, boss, game, fuse);
+    return e;
+}
+
+/** 点燃引信：复用熔爆蜱倒计时通道（EnemyBase.blastCountdown），爆伤按领主攻击力结算。 */
+function ignite(e: any, boss: any, game: any, fuse: number): void {
+    e.blastCountdown = fuse;
+    e.blastCountdownMax = fuse;
+    e._blastDmg = boss.damage * boss.buffDmgMult * BROOD_BLAST_MULT;
+    e.broodGuard = null;
+    game.particles?.spawnSpriteFx?.(e.x, e.y, 'fx_enemy_ember_brand', fuse, 1.2,
+        undefined, { follow: e, motion: 'aura', baseAlpha: 0.85 });
+}
+
+/**
+ * 酸雨一波：以玩家为心横排 3 个落点（间距 80），落点按玩家实时速度前探 0.7s
+ * （酸囊飞行时间），横排垂直于移动方向——直线路径被雨幕截断，变向或停步可躲。
+ */
+function dropAcidWave(boss: any, player: any, game: any): void {
+    const rain = boss._rain;
+    const sp = Math.hypot(rain.vx, rain.vy);
+    let ux: number, uy: number;
+    if (sp > 40) {
+        ux = -rain.vy / sp; uy = rain.vx / sp;
+    } else {
+        // 玩家近乎静止：横排垂直于领主→玩家连线，沿连线方向进出即可躲。
+        const [ax, ay] = Vec.normalize(player.x - boss.x, player.y - boss.y);
+        ux = -ay; uy = ax;
+    }
+    const lead = 0.7;
+    const cap = sp * lead > 220 ? 220 / (sp * lead) : 1;
+    const cx = player.x + rain.vx * lead * cap;
+    const cy = player.y + rain.vy * lead * cap;
+    for (const off of [-80, 0, 80]) {
+        game.spawnEnemyAcidHazard?.(boss.x, boss.y,
+            clamp(cx + ux * off, 52, CANVAS_W - 52),
+            clamp(cy + uy * off, 52, PLAYFIELD_BOTTOM - 52),
+            { hitDamage: boss.damage * boss.buffDmgMult * 0.15 });
+    }
+}
+
 const CH1_SKILLS: ChapterBossSkill[] = [
     {
-        name: '腐肉孵化', exec(boss, player, game) {
+        name: '腐肉孵化', sign: 'summon', summon: true, exec(boss, player, game) {
             const count = boss.phase >= 3 ? 3 : 2;
+            // 孵化点集中在领主背后（背对玩家一侧）：自动索敌够不到，腐肉才留得下来
+            // 被食腐吞噬 / 被尸潮共振引爆。
+            const away = Math.atan2(boss.y - player.y, boss.x - player.x);
             for (let i = 0; i < count; i++) {
-                const a = Rng.float(0, Math.PI * 2);
-                const d = Rng.float(120, 240);
-                const x = clamp(boss.x + Math.cos(a) * d, 60, CANVAS_W - 60);
-                const y = clamp(boss.y + Math.sin(a) * d, 60, PLAYFIELD_BOTTOM - 60);
+                const a = away + (i / Math.max(1, count - 1) - 0.5) * 1.6;
+                const x = clamp(boss.x + Math.cos(a) * 125, 60, CANVAS_W - 60);
+                const y = clamp(boss.y + Math.sin(a) * 125, 60, PLAYFIELD_BOTTOM - 60);
                 game.spawnWarnCircle?.(x, y, 44, 0.8, '#7dff6a', () => {
                     if (!boss.alive) return;
-                    const n = boss.phase >= 3 ? 2 : 1;
-                    for (let k = 0; k < n; k++) game.spawnEnemy?.('rust_biter', x, y);
+                    const living = (game.enemies || []).filter((e: any) => e.alive && e.broodGuard === boss).length;
+                    for (let k = 0; k < (boss.phase >= 3 ? 2 : 1) && living + k < BROOD_CAP; k++) {
+                        hatchBrood(boss, game, x, y, true);
+                    }
                     game.particles?.enemyBurst?.(x, y, 'acid', 30);
                 });
             }
@@ -46,54 +127,54 @@ const CH1_SKILLS: ChapterBossSkill[] = [
     },
     {
         name: '酸雨弹幕', exec(boss, player, game) {
-            for (let i = 0; i < 5; i++) {
-                const spread = 60 + i * 110;
-                const a = Rng.float(0, Math.PI * 2);
-                const d = Rng.float(0, spread);
-                const tx = clamp(player.x + Math.cos(a) * d, 52, CANVAS_W - 52);
-                const ty = clamp(player.y + Math.sin(a) * d, 52, PLAYFIELD_BOTTOM - 52);
-                game.spawnEnemyAcidHazard?.(boss.x, boss.y, tx, ty);
-            }
+            // 雨幕分波推进（见 chapterBossPassives 的 _rain 推进器）：P1 两波、P2 起三波。
+            boss._rain = { left: boss.phase >= 2 ? 3 : 2, cd: 0, px: player.x, py: player.y, vx: 0, vy: 0 };
             game.audio?.playSfx?.('skill_e', 0.55);
         },
     },
     {
-        name: '蛮牛冲撞', exec(boss, player, game) {
+        name: '蛮牛冲撞', sign: '', exec(boss, player, game) {
             // 正在冲锋/蓄力时本轮空放：不留 _rockBurstPending 残留标记，
             // 否则下一次任意冲锋结束会误发碎石环。
             if (boss.isCharging || boss.chargeWindup > 0) return;
             boss.triggerChapterCharge(player, game);
-            boss._rockBurstPending = true; // 冲锋结束时由 BossController 发8向碎石环
+            boss._rockBurstPending = true; // 冲锋结束时由 BossController 发碎石环
         },
     },
     {
-        name: '尸潮共振', exec(boss, player, game) {
+        name: '尸潮共振', sign: 'skill2', exec(boss, player, game) {
+            // 环以施法点为心：领主随后移动也不带着环走，预警画在哪就判在哪。
+            const cx = boss.x, cy = boss.y;
+            const dmg = boss.damage * boss.buffDmgMult * 0.6;
             game.screenShake?.shake?.(8, 0.3);
             game.audio?.playSfx?.('boss_roar', 0.7);
-            const foes = (game.enemies || []).filter((e: any) =>
-                e.alive && !e.isBoss && !e.isMiniBoss);
-            if (foes.length) {
-                // 点燃全场小怪（复用熔爆蜱倒计时通道）：1.2s 后各自爆炸——
-                // 反制方式是远离怪群或提前清场。
-                for (const e of foes) {
-                    e.blastCountdown = 1.2;
-                    e.blastCountdownMax = 1.2;
-                    game.particles?.spawnSpriteFx?.(e.x, e.y, 'fx_enemy_ember_brand', 1.2, 1.2,
-                        undefined, { follow: e, motion: 'aura', baseAlpha: 0.85 });
-                }
-            } else {
-                // 场上无小怪：退化为自身三环腐臭波。
-                for (let ring = 0; ring < 3; ring++) {
-                    const r = 150 + ring * 90;
-                    game.spawnWarnCircle?.(boss.x, boss.y, r + 20, 1.5, '#ff6a3d', () => {
-                        if (!player.alive) return;
-                        const dist = Vec.dist(boss.x, boss.y, player.x, player.y);
-                        if (Math.abs(dist - r) <= 22 + pr(player)) {
-                            player.takeDamage(boss.damage * boss.buffDmgMult * 0.6, game,
-                                { impact: { source: boss.hitSource, kind: 'explosion' } });
-                        }
-                    });
-                }
+            // ① 腐臭冲击环：三道由内向外依次结算（1.2/1.5/1.8s），环带预警 = 环带判定，
+            //    环心与环间空隙安全。
+            [150, 240, 330].forEach((r, i) => {
+                game.spawnWarnRing?.(cx, cy, r, 22, 1.2 + i * 0.3, '#ff6a3d', () => {
+                    if (!player.alive) return;
+                    const dist = Vec.dist(cx, cy, player.x, player.y);
+                    if (Math.abs(dist - r) <= 22 + pr(player)) {
+                        player.takeDamage(dmg, game, { impact: { source: boss.hitSource, kind: 'explosion' } });
+                    }
+                    game.particles?.explode?.(cx, cy, '#b7e04a', r);
+                });
+            });
+            // ② 点燃场上全部腐肉/小怪（复用熔爆蜱倒计时通道）：远离怪群或提前打掉即可反制。
+            for (const e of (game.enemies || [])) {
+                if (e.alive && !e.isBoss && !e.isMiniBoss) ignite(e, boss, game, BROOD_FUSE);
+            }
+            // ③ 尸潮：环绕玩家唤出 5 只出土即点燃的腐肉（0.6s 钻出 → 1.2s 后爆裂）。
+            //    落点半径 210 > 爆心 92+玩家半径，原地站桩不吃爆炸；五边形相邻爆心间留缝。
+            const a0 = Rng.float(0, Math.PI * 2);
+            for (let i = 0; i < 5; i++) {
+                const a = a0 + i * Math.PI * 2 / 5;
+                const x = clamp(player.x + Math.cos(a) * 210, 52, CANVAS_W - 52);
+                const y = clamp(player.y + Math.sin(a) * 210, 52, PLAYFIELD_BOTTOM - 52);
+                game.spawnWarnCircle?.(x, y, 44, 0.6, '#ff6a3d', () => {
+                    if (!boss.alive) return;
+                    hatchBrood(boss, game, x, y, false, BROOD_FUSE);
+                });
             }
         },
     },
@@ -411,14 +492,15 @@ export function chapterBossBasicAttack(chapter: number, boss: any, player: any, 
     }
 }
 
-/** 每帧被动（BossController 调度器调用）：食腐 / 炽热装甲 / 终焉洪流推进。 */
+/** 每帧被动（BossController 调度器调用）：食腐 / 酸雨推进 / 炽热装甲 / 终焉洪流推进。 */
 export function chapterBossPassives(boss: any, dt: number, player: any, game: any): void {
     const ch = boss.chapter;
     if (ch === 1) {
-        // 食腐：每20s吞食300内一只小怪（直接消化，不掉落不计击杀）回5%血。
-        boss._scavCd = (boss._scavCd ?? 12) - dt;
+        // 食腐：每14s（首次10s）吞食300内一只小怪（直接消化，不掉落不计击杀）回5%血。
+        // 腐肉护卫驻守领主身后，清不掉就一定被吃——给玩家"别留小怪给Boss吃"的压力。
+        boss._scavCd = (boss._scavCd ?? 10) - dt;
         if (boss._scavCd <= 0) {
-            boss._scavCd = 20;
+            boss._scavCd = 14;
             const prey = (game.enemies || []).find((e: any) => e.alive && !e.isBoss &&
                 !e.isMiniBoss && Vec.dist(e.x, e.y, boss.x, boss.y) <= 300);
             if (prey) {
@@ -428,6 +510,23 @@ export function chapterBossPassives(boss: any, dt: number, player: any, game: an
                 game.particles?.heal?.(boss.x, boss.y);
                 game.particles?.explode?.(prey.x, prey.y, '#7dff6a', 26);
                 game.floatingText?.spawn?.(boss.x, boss.y - 90, '进食 +5%', '#7dff6a', 15, true);
+            }
+        }
+        // 酸雨弹幕推进：每0.45s落一波，落点按玩家实时速度（逐帧位移估计）前探。
+        const rain = boss._rain;
+        if (rain) {
+            const step = Math.max(dt, 1e-3);
+            const ivx = (player.x - rain.px) / step, ivy = (player.y - rain.py) / step;
+            const isp = Math.hypot(ivx, ivy), capV = isp > 900 ? 900 / isp : 1;
+            rain.vx = rain.vx * 0.6 + ivx * capV * 0.4;
+            rain.vy = rain.vy * 0.6 + ivy * capV * 0.4;
+            rain.px = player.x; rain.py = player.y;
+            rain.cd -= dt;
+            if (rain.cd <= 0) {
+                rain.left--;
+                rain.cd += 0.45;
+                dropAcidWave(boss, player, game);
+                if (rain.left <= 0) boss._rain = null;
             }
         }
     } else if (ch === 2) {

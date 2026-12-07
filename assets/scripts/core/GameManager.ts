@@ -240,7 +240,9 @@ export class GameManager extends Component {
     private _deathZones:   { x: number; y: number; r: number; timer: number; dps: number }[] = [];
     private _iceZones:     { x: number; y: number; r: number; timer: number; duration?: number; field?: boolean }[] = [];
     /** 敌方酸囊：0.7秒抛物预告 → 3秒毒斑；与玩家技能地面区分开维护。 */
-    private _enemyHazards: { kind: 'acid' | 'ember' | 'trap' | 'priest_fire' | 'warn_circle' | 'warn_line'; fromX: number; fromY: number; x: number; y: number; r: number; phase: 'telegraph' | 'pool'; timer: number; telegraphMax: number; tickCd: number; angle?: number; length?: number; color?: string; onDone?: () => void }[] = [];
+    // 可选覆盖项（缺省 = 酸囊投手表值）：hitDamage = Boss 酸雨的落地直伤；
+    // band = 环带预警（warn_ring）的半宽，r 为环半径。
+    private _enemyHazards: { kind: 'acid' | 'ember' | 'trap' | 'priest_fire' | 'warn_circle' | 'warn_line' | 'warn_ring'; fromX: number; fromY: number; x: number; y: number; r: number; phase: 'telegraph' | 'pool'; timer: number; telegraphMax: number; tickCd: number; angle?: number; length?: number; color?: string; onDone?: () => void; hitDamage?: number; band?: number }[] = [];
     /** 三相祭司晶墙、可破坏导体与磁轨屠夫回转锯都使用独立判定对象，避免只画假特效。 */
     private _priestWalls: { x: number; y: number; vx: number; vy: number; r: number; halfH: number; warn: number; distance: number; hit: boolean }[] = [];
     private _triuneNetworks: any[] = [];
@@ -1748,11 +1750,15 @@ export class GameManager extends Component {
         this._floatText.spawn(CANVAS_W / 2, 245, '推进阶段：清理旧机制后留出1.2秒观察窗', '#d9a6ff', 16, true);
     }
 
-    /** 酸囊投手抛投入口：落点在飞行全程可见，测试房与未来正式波次共用。 */
-    spawnEnemyAcidHazard(fromX: number, fromY: number, targetX: number, targetY: number): void {
+    /**
+     * 酸囊投手抛投入口：落点在飞行全程可见，测试房与未来正式波次共用。
+     * opts.hitDamage 供 Boss 酸雨覆盖落地直伤（缺省 = 酸囊投手表值 4 点）。
+     */
+    spawnEnemyAcidHazard(fromX: number, fromY: number, targetX: number, targetY: number, opts?: { hitDamage?: number }): void {
         this._enemyHazards.push({
             kind: 'acid', fromX, fromY, x: targetX, y: targetY, r: 52,
             phase: 'telegraph', timer: 0.7, telegraphMax: 0.7, tickCd: 0,
+            hitDamage: opts?.hitDamage,
         });
         this._audio.playSfx('skill_e', 0.35);
     }
@@ -1784,6 +1790,18 @@ export class GameManager extends Component {
             kind: 'warn_line', fromX: x, fromY: y, x, y, r: 0,
             phase: 'telegraph', timer: delay, telegraphMax: delay, tickCd: 0,
             angle, length, color, onDone,
+        });
+    }
+
+    /**
+     * 通用环带预警：以 (x,y) 为心、半径 r、半宽 bandWidth 的环，delay 秒渐亮后执行 onDone
+     * 并立即消失。环内与环外都安全——判定与预警同为环带，用于扩散冲击波类技能。
+     */
+    spawnWarnRing(x: number, y: number, r: number, bandWidth: number, delay: number, color = '#ff5544', onDone?: () => void): void {
+        this._enemyHazards.push({
+            kind: 'warn_ring', fromX: x, fromY: y, x, y, r,
+            phase: 'telegraph', timer: delay, telegraphMax: delay, tickCd: 0,
+            band: bandWidth, color, onDone,
         });
     }
 
@@ -2297,14 +2315,14 @@ export class GameManager extends Component {
         }
     }
 
-    /** 酸囊落地：4点直伤+4秒2DPS；毒斑3秒内每秒刷新，酸毒最多2层。 */
+    /** 酸囊落地：4点直伤+4秒2DPS；毒斑3秒内每秒刷新，酸毒最多2层（Boss 酸雨可覆盖落地直伤）。 */
     private _updateEnemyHazards(dt: number): void {
         const p = this._player;
         for (let i = this._enemyHazards.length - 1; i >= 0; i--) {
             const z = this._enemyHazards[i];
             z.timer -= dt;
-            // 通用预警（warn_circle/warn_line）：到期先移除再执行回调（回调内允许再入队），不进池化阶段。
-            if (z.kind === 'warn_circle' || z.kind === 'warn_line') {
+            // 通用预警（warn_circle/warn_line/warn_ring）：到期先移除再执行回调（回调内允许再入队），不进池化阶段。
+            if (z.kind === 'warn_circle' || z.kind === 'warn_line' || z.kind === 'warn_ring') {
                 if (z.timer <= 0) {
                     this._enemyHazards.splice(i, 1);
                     z.onDone?.();
@@ -2320,7 +2338,7 @@ export class GameManager extends Component {
                 else this._particles.impact(z.x, z.y, 0, 0.35, '#ff5f4a');
                 this._audio.playSfx(z.kind === 'trap' ? 'hit' : 'explode', 0.32);
                 if (p?.alive && Vec.dist(z.x, z.y, p.x, p.y) <= z.r + (p.radius ?? 16)) {
-                    p.takeDamage(z.kind === 'acid' ? 4 : z.kind === 'ember' ? 5 : z.kind === 'priest_fire' ? 18 : 12, this, { ignoreIframe: true, impact: { source: z.kind === 'acid' ? 'acid_sac' : z.kind === 'ember' ? 'ember_acolyte' : z.kind === 'priest_fire' ? 'triune_priest' : 'chain_hound', kind: z.kind === 'priest_fire' ? 'fire' : z.kind } });
+                    p.takeDamage(z.kind === 'acid' ? (z.hitDamage ?? 4) : z.kind === 'ember' ? 5 : z.kind === 'priest_fire' ? 18 : 12, this, { ignoreIframe: true, impact: { source: z.kind === 'acid' ? 'acid_sac' : z.kind === 'ember' ? 'ember_acolyte' : z.kind === 'priest_fire' ? 'triune_priest' : 'chain_hound', kind: z.kind === 'priest_fire' ? 'fire' : z.kind } });
                     if (z.kind === 'acid') this._refreshPlayerDot('#72ff38', 2, 4, 2);
                     else if (z.kind === 'ember') this._refreshPlayerDot('#ff7a24', 2, 4, 1, 'fire');
                     else if (z.kind === 'priest_fire') this._refreshPlayerDot('#ff8a35', 2, 3, 1, 'fire');
@@ -3459,12 +3477,25 @@ export class GameManager extends Component {
                     this._visualTime * 9, z.phase === 'telegraph' ? 82 + progress * 68 : 205);
                 continue;
             }
-            // 通用预警（敌人技能优化方案）：圆圈/射线随剩余时间渐亮，到期即消失。
-            if (z.kind === 'warn_circle' || z.kind === 'warn_line') {
+            // 通用预警（敌人技能优化方案）：圆圈/射线/环带随剩余时间渐亮，到期即消失。
+            if (z.kind === 'warn_circle' || z.kind === 'warn_line' || z.kind === 'warn_ring') {
                 const progress = Math.min(1, Math.max(0, 1 - z.timer / Math.max(0.001, z.telegraphMax)));
                 const pulse = 0.5 + 0.5 * Math.sin(this._visualTime * 9);
                 const base = Color.fromHEX(new Color(), z.color || '#ff5544');
-                if (z.kind === 'warn_circle') {
+                if (z.kind === 'warn_ring') {
+                    // 环带：只描 r±band 的环身，环心与环外留空，与环带判定严格一致。
+                    const band = Math.max(4, z.band ?? 22);
+                    g.strokeColor = new Color(base.r, base.g, base.b, 60 + Math.floor(progress * 70));
+                    g.lineWidth = band * 2;
+                    g.circle(zx, zy, z.r); g.stroke();
+                    g.strokeColor = new Color(base.r, base.g, base.b, 150 + Math.floor(progress * 105));
+                    g.lineWidth = 3 + progress * 3;
+                    g.circle(zx, zy, z.r - band); g.stroke();
+                    g.circle(zx, zy, z.r + band); g.stroke();
+                    g.strokeColor = new Color(base.r, base.g, base.b, 170 + Math.floor(pulse * 85));
+                    g.lineWidth = band * 2;
+                    g.arc(zx, zy, z.r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress, false); g.stroke();
+                } else if (z.kind === 'warn_circle') {
                     g.fillColor = new Color(base.r, base.g, base.b, Math.floor(16 + progress * 36));
                     g.circle(zx, zy, z.r); g.fill();
                     g.strokeColor = new Color(base.r, base.g, base.b, 110 + Math.floor(progress * 145));
@@ -4240,7 +4271,8 @@ export class GameManager extends Component {
                     g.lineWidth = 2.2;
                     drawEnergyBeam(g, ex, ey, lx, ly, 3, this._visualTime, '#85eaff', 0.6 + pulse * 0.3);
                 }
-            } else if (e.type === 'blast_tick' && e.blastCountdown > 0) {
+            } else if (e.blastCountdown > 0) {
+                // 自爆引信（熔爆蜱 / 被尸潮共振点燃的腐肉）：倒计时进度填满爆心圈，范围与结算同为 92。
                 const progress = 1 - e.blastCountdown / Math.max(0.01, e.blastCountdownMax);
                 const pulse = 0.5 + 0.5 * Math.sin(this._visualTime * (10 + progress * 18));
                 drawAttackSector(g, ex, ey, 0, 92, Math.PI, progress, '#ffad56');

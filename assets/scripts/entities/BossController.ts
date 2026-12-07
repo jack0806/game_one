@@ -106,13 +106,25 @@ export class BossController extends EnemyBase {
     private _chapterFinalUsed = false;
     /** 蛮牛冲撞收势待发碎石环标记。 */
     _rockBurstPending = false;
+    /** 本次冲锋是否已撞到玩家（每次冲锋只结算一次撞击伤害）。 */
+    _chargeHit = false;
+    /**
+     * 冲锋速度倍率与持续时间（ch1 蛮牛冲撞）：旧值 ×3 / 0.8s 仅 186px/s、行程约 150px，
+     * 慢于玩家移速（285~340）且冲撞本身无伤；现约等于玩家移速、行程约 285~340px。
+     */
+    chargeSpeedMult = 4.6;
+    chargeDuration = 1.0;
     /** 被动状态：食腐计时 / 炽热装甲档位 / 终焉洪流剩余排数与间隔。 */
-    _scavCd = 12;
+    _scavCd = 10;
     _heatTier = 0;
     _floodLeft = 0;
     _floodCd = 0;
     _genePatterns?: number[];
     _geneCursor = 0;
+    /** ch1 酸雨弹幕推进状态（BossChapterSkills 读写）：缺省 = 未在落雨。 */
+    _rain?: { left: number; cd: number; px: number; py: number; vx: number; vy: number };
+    /** ch1 腐肉孵化的驻守槽位序号发生器（每只新腐肉 +1）。 */
+    _broodSeq = 0;
     /**
      * 自身机制施加的冰冻（如维斯帕毒爆取消奖励）：绕过大Boss负面免疫。
      * 与 frozen 同样定身不出手，但不会被每帧的免疫清空吞掉。
@@ -146,10 +158,11 @@ export class BossController extends EnemyBase {
         this.visualInvaderSkillT = 0; this.visualInvaderSkillIndex = 0;
         this.bossKind = undefined;   // initBossKind 会在 init 之后再写入
         // ch1~ch4 章节Boss技能轮转状态复位（新局不沿用旧局的被动/终技标记）
-        this._chapterFinalUsed = false; this._rockBurstPending = false;
-        this._scavCd = 12; this._heatTier = 0;
+        this._chapterFinalUsed = false; this._rockBurstPending = false; this._chargeHit = false;
+        this._scavCd = 10; this._heatTier = 0;
         this._floodLeft = 0; this._floodCd = 0;
         this._genePatterns = undefined; this._geneCursor = 0;
+        this._rain = undefined; this._broodSeq = 0;
         this.docSkillIndex = 0; this.docSkillTimer = 2.4; this.docBasicTimer = 1.8;
         // 开场释放节奏放缓（2026-08-26 玩家反馈"开始释放太快"）：初始冷却拉长，
         // 进场约6秒才有第一发追踪弹，网格激光/导弹依次排开；循环冷却保持原值
@@ -331,7 +344,8 @@ export class BossController extends EnemyBase {
             this.chargeWindup = Math.max(0, this.chargeWindup - dt);
             if (this.chargeWindup <= 0) {
                 this.isCharging = true;
-                this._chargeTime = 0.8;
+                this._chargeTime = this.chargeDuration;
+                this._chargeHit = false;
             }
         } else if (this.isCharging) {
             this.x += this._chargeVx * dt;
@@ -341,17 +355,35 @@ export class BossController extends EnemyBase {
             if (this.y < this.radius || this.y > PLAYFIELD_BOTTOM - this.radius) this._chargeVy *= -1;
             this.x = clamp(this.x, this.radius, CANVAS_W - this.radius);
             this.y = clamp(this.y, this.radius, PLAYFIELD_BOTTOM - this.radius);
+            // 蛮牛冲撞撞击（ch1）：冲撞途中身体撞到玩家 → 0.5× 伤害并沿冲向推开，
+            // 每次冲锋只结算一次（受击无敌帧 0.5s 也挡住随后的接触攻击前摇）。
+            if (!this._chargeHit && player.alive && !player.untargetable &&
+                Vec.dist(this.x, this.y, player.x, player.y) <= this.radius + (player.radius ?? 16)) {
+                this._chargeHit = true;
+                const ang = Math.atan2(this._chargeVy, this._chargeVx);
+                const [px, py] = Vec.normalize(this._chargeVx, this._chargeVy);
+                const pr = player.radius ?? 16;
+                const next = game.moveInArena?.(player.x, player.y, px * 46, py * 46, pr)
+                    ?? { x: clamp(player.x + px * 46, pr, CANVAS_W - pr),
+                         y: clamp(player.y + py * 46, pr, PLAYFIELD_BOTTOM - pr) };
+                player.x = next.x; player.y = next.y;
+                player.takeDamage(this.damage * this.buffDmgMult * 0.5, game,
+                    { impact: { source: this.hitSource, kind: 'explosion', angle: ang } });
+                game.particles?.impact?.(player.x, player.y, ang, 1, this.glowColor);
+                game.screenShake?.shake?.(6, 0.2);
+            }
             if (this._chargeTime <= 0) {
                 this.isCharging = false;
-                // ch1 蛮牛冲撞收势（敌人技能优化方案）：8向碎石环——冲锋"撞哪哪炸"。
+                // ch1 蛮牛冲撞收势（敌人技能优化方案）：环形碎石弹——冲锋"撞哪哪炸"（P3 12 向）。
                 if (this._rockBurstPending) {
                     this._rockBurstPending = false;
-                    for (let i = 0; i < 8; i++) {
-                        const a = (i / 8) * Math.PI * 2 + Rng.float(0, 0.3);
+                    const count = this.phase >= 3 ? 12 : 8;
+                    for (let i = 0; i < count; i++) {
+                        const a = (i / count) * Math.PI * 2 + Rng.float(0, 0.3);
                         game.enemyBullets?.push({ hitSource: this.hitSource,
-                            x: this.x, y: this.y, vx: Math.cos(a) * 200, vy: Math.sin(a) * 200,
+                            x: this.x, y: this.y, vx: Math.cos(a) * 220, vy: Math.sin(a) * 220,
                             damage: this.damage * this.buffDmgMult * 0.4, radius: 9, color: '#c9a17a',
-                            life: 3, lifeTime: 3, owner: 'enemy', isEnemyBullet: true, enemyFx: 'gear',
+                            life: 2.5, lifeTime: 2.5, owner: 'enemy', isEnemyBullet: true, enemyFx: 'gear',
                         });
                     }
                     game.particles?.enemyBurst?.(this.x, this.y, 'metal', 50);
@@ -506,10 +538,15 @@ export class BossController extends EnemyBase {
         this.docSkillIndex = pool[(pool.indexOf(index) + 1) % pool.length];
         const skill = skills[index];
         this.docSkillName = skill.name;
-        this.visualSkillT = 0.65;
+        // 召唤类技能（如 ch1 腐肉孵化）走专用召唤动作，其余走施法动作。
+        if (skill.summon) this.visualSummonT = 0.65;
+        else this.visualSkillT = 0.65;
         game.floatingText?.spawn?.(this.x, this.y - 100, skill.name, this.glowColor, 18, true);
-        game.particles?.enemySignature?.(this.hitSource, 'skill1', this.x, this.y,
-            Math.atan2(player.y - this.y, player.x - this.x));
+        // 签名粒子：空串表示由技能自身发射（蛮牛冲撞的 charge 键随 _startCharge 发出）。
+        if (skill.sign !== '') {
+            game.particles?.enemySignature?.(this.hitSource, skill.sign ?? 'skill1', this.x, this.y,
+                Math.atan2(player.y - this.y, player.x - this.x));
+        }
         skill.exec(this, player, game);
         this.actionRecoil = 0.30;
         this.docSkillTimer = 7.8 * (this.phase === 3 ? 0.85 : 1);
@@ -624,13 +661,25 @@ export class BossController extends EnemyBase {
 
     private _startCharge(player: any, game: any): void {
         const [dx, dy] = Vec.normalize(player.x - this.x, player.y - this.y);
-        this._chargeVx = dx * this.speed * 3;
-        this._chargeVy = dy * this.speed * 3;
-        this.chargeTargetX = player.x;
-        this.chargeTargetY = player.y;
+        this._chargeVx = dx * this.speed * this.chargeSpeedMult;
+        this._chargeVy = dy * this.speed * this.chargeSpeedMult;
+        // 锁定点取走廊终点（贯穿到场地边界）：渲染层的冲锋走廊因此画满全程，
+        // 玩家读得出"整条线都会被撞"而不只是到脚下的那一段。
+        [this.chargeTargetX, this.chargeTargetY] = this._chargeLaneEnd(dx, dy);
         this.chargeWindup = this.chargeWindupMax;
         game.particles?.enemySignature?.(this.hitSource, 'charge', this.x, this.y,
             Math.atan2(dy, dx));
+    }
+
+    /** 冲锋走廊终点：沿锁定方向推进到外边界（x/y 任一先触边为止）。 */
+    private _chargeLaneEnd(dx: number, dy: number): [number, number] {
+        let t = Infinity;
+        if (dx > 1e-6) t = Math.min(t, (CANVAS_W - this.radius - this.x) / dx);
+        else if (dx < -1e-6) t = Math.min(t, (this.radius - this.x) / dx);
+        if (dy > 1e-6) t = Math.min(t, (PLAYFIELD_BOTTOM - this.radius - this.y) / dy);
+        else if (dy < -1e-6) t = Math.min(t, (this.radius - this.y) / dy);
+        if (!Number.isFinite(t) || t < 0) return [this.x, this.y];
+        return [this.x + dx * t, this.y + dy * t];
     }
 
     // ── 机械高达X-剑（测试房间，文档 boss.docx） ──────────────

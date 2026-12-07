@@ -99,10 +99,11 @@ test('英雄选择浮层实体面板阻断底层遮罩,点击角色卡不会只�
 });
 
 test('酸囊投手地面闭环含0.7秒抛物预告、3秒毒斑、直伤与最多2层酸毒', () => {
-    assert.match(gameSource, /spawnEnemyAcidHazard\(fromX: number, fromY: number, targetX: number, targetY: number\)/);
+    // opts.hitDamage 仅供 Boss 酸雨覆盖落地直伤；酸囊投手不传，缺省回落表值 4 点
+    assert.match(gameSource, /spawnEnemyAcidHazard\(fromX: number, fromY: number, targetX: number, targetY: number, opts\?: \{ hitDamage\?: number \}\)/);
     assert.match(gameSource, /phase: 'telegraph', timer: 0\.7, telegraphMax: 0\.7/);
     assert.match(gameSource, /z\.phase = 'pool'; z\.timer = z\.kind === 'acid' \? 3 : z\.kind === 'ember' \? 1\.5 : z\.kind === 'priest_fire' \? 0\.12 : 5/);
-    assert.match(gameSource, /p\.takeDamage\(z\.kind === 'acid' \? 4 : z\.kind === 'ember' \? 5 : z\.kind === 'priest_fire' \? 18 : 12, this, \{ ignoreIframe: true, impact:/);
+    assert.match(gameSource, /p\.takeDamage\(z\.kind === 'acid' \? \(z\.hitDamage \?\? 4\) : z\.kind === 'ember' \? 5 : z\.kind === 'priest_fire' \? 18 : 12, this, \{ ignoreIframe: true, impact:/);
     assert.match(gameSource, /this\._refreshPlayerDot\('#72ff38', 2, 4, 2\)/);
     assert.match(gameSource, /Math\.sin\(Math\.PI \* t\) \* 70/, '投射物应沿可见抛物弧飞行');
 });
