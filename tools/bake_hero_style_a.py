@@ -183,6 +183,32 @@ def warp(image: Image.Image, action: str, phase: int, hero: str,
     return Image.fromarray(np.uint8(np.clip(result, 0, 255)), "RGBA")
 
 
+def pose_regions(occupied: np.ndarray, cell_w: int, cell_h: int) -> list[np.ndarray]:
+    """保留跨网格的完整姿势；相邻人物被细像素接通时按各自主体分开。"""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(occupied, 8)
+    regions = []
+    for index in range(1, count):
+        mask = labels == index
+        stat = stats[index]
+        if stat[cv2.CC_STAT_HEIGHT] <= cell_h * 1.35 and stat[cv2.CC_STAT_WIDTH] <= cell_w * 1.35:
+            regions.append(mask)
+            continue
+        # 腐蚀仅用于找到独立主体，不把腐蚀后的残缺像素写入素材。
+        core = cv2.erode(mask.astype(np.uint8), np.ones((3, 3), np.uint8))
+        core_count, core_labels, core_stats, _ = cv2.connectedComponentsWithStats(core, 8)
+        minimum = max(32, stat[cv2.CC_STAT_AREA] * 0.15)
+        bodies = [i for i in range(1, core_count) if core_stats[i, cv2.CC_STAT_AREA] >= minimum]
+        if len(bodies) < 2:
+            raise ValueError('动作连通体跨越多格，无法确认独立主体，请检查母稿')
+        seeds = np.isin(core_labels, bodies)
+        _, nearest = cv2.distanceTransformWithLabels((~seeds).astype(np.uint8),
+                                                    cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_CCOMP)
+        for body in bodies:
+            y, x = np.argwhere(core_labels == body)[0]
+            regions.append(mask & (nearest == nearest[y, x]))
+    return regions
+
+
 def action_keyposes(hero: str, view: str) -> tuple[Image.Image, ...]:
     sheet = Image.open(ACTION_MASTERS / f"{hero}.png").convert("RGBA")
     cell_w, cell_h = sheet.width // 4, sheet.height // 3
@@ -190,16 +216,19 @@ def action_keyposes(hero: str, view: str) -> tuple[Image.Image, ...]:
     # 母稿行距并非严格等分；按完整连通体取姿势，避免网格线截断靴底或炮口。
     pixels = np.asarray(sheet).copy()
     occupied = (pixels[:, :, 3] > 12).astype(np.uint8)
-    count, labels, stats, centers = cv2.connectedComponentsWithStats(occupied, 8)
+    components = []
+    for region in pose_regions(occupied, cell_w, cell_h):
+        ys, xs = np.nonzero(region)
+        components.append((region, float(xs.mean()), float(ys.mean()), len(xs)))
     poses = []
     for col in range(4):
-        candidates = [index for index in range(1, count)
-                      if col * cell_w <= centers[index, 0] < (col + 1) * cell_w
-                      and row * cell_h <= centers[index, 1] < (row + 1) * cell_h]
+        candidates = [component for component in components
+                      if col * cell_w <= component[1] < (col + 1) * cell_w
+                      and row * cell_h <= component[2] < (row + 1) * cell_h]
         if not candidates:
             raise ValueError(f"{hero}/{view}/{col} 动作格为空")
-        main = max(candidates, key=lambda index: stats[index, cv2.CC_STAT_AREA])
-        isolated = pixels.copy(); isolated[labels != main] = 0
+        main = max(candidates, key=lambda component: component[3])[0]
+        isolated = pixels.copy(); isolated[~main] = 0
         image = Image.fromarray(isolated, "RGBA")
         box = image.getchannel("A").point(lambda a: 255 if a > 12 else 0).getbbox()
         if box is None:
@@ -279,11 +308,11 @@ def action_frames(body: Image.Image, poses: tuple[Image.Image, ...],
     return tuple(warp(body, action, frame, hero, view) for frame in range(4))
 
 
-def bake_hero(hero: str) -> None:
+def bake_hero(hero: str, *, animations_only: bool = False) -> None:
     views = isolate_views(hero)
     for view, source in views.items():
         portrait_name = f"char_{hero}"
-        if view == "front":
+        if view == "front" and not animations_only:
             with Image.open(ART / f"{portrait_name}.png") as original:
                 portrait_size = original.size
             # 选人页采用上半身特写；游戏头像与详情页共用这一身份。
@@ -297,7 +326,7 @@ def bake_hero(hero: str) -> None:
                     ui_size = original_ui.size
                 save_png(portrait, f"ui_portrait_{hero}", ui_size)
         token_name = f"char_token_{hero}" + ("" if view == "front" else f"_{view}")
-        if (ART / f"{token_name}.png").exists():
+        if not animations_only and (ART / f"{token_name}.png").exists():
             with Image.open(ART / f"{token_name}.png") as original_token:
                 token_size = original_token.size
             token = fit(source, token_size, (round(token_size[0] * .84),
@@ -307,7 +336,7 @@ def bake_hero(hero: str) -> None:
         body = fit(source, (256, 256), (206, 206), (128, 126))
         poses = action_keyposes(hero, view)
         skills = skill_keyposes(hero, view)
-        if (ART / f"{token_name}_move.png").exists():
+        if not animations_only and (ART / f"{token_name}_move.png").exists():
             token_box = token.getchannel("A").getbbox()
             walk_box = poses[0].getchannel("A").getbbox()
             if token_box and walk_box:
